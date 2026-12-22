@@ -46,6 +46,24 @@ void BusGraph::RemoveScope(std::uint64_t scope) {
     prune();
     connect();
 }
+bool BusGraph::OwnsOutput(const Bank::Guid& bank) const {
+    // Every event also has a master bus. Only the unscoped master at
+    // the root of the live graph owns the shared output.
+    for (const auto& [identity, node] : nodes) {
+        if (identity.first || node.ParentAudioId || node.Model->Kind != BusKind::Master) continue;
+        if (library.GetOwner<Bus>(identity.second)->Id == bank) return true;
+    }
+    return false;
+}
+void BusGraph::ClearOutput() {
+    if (!scopes.empty()) throw FormatError("Cannot remove mixer output with active event scopes");
+    // Cached input buses can belong to other banks. Their routes still
+    // depend on this output's mappings, sends and sidechain providers.
+    NodeRemoval removed;
+    for (const auto& [identity, node] : nodes) removed.emplace(node.AudioId, identity);
+    removeNodes(removed);
+    SetSnapshots({});
+}
 void BusGraph::prune() {
     if (std::none_of(nodes.begin(), nodes.end(), [&](const auto& entry) {
         return !entry.first.first && !library.Contains<Bus>(entry.second.Model->Id);

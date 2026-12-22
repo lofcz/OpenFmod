@@ -17,13 +17,16 @@ void System::PrepareBank(const Bank::Guid& bank, bool decodeCompressed) {
 }
 void System::UnloadBank(const Bank::Guid& bank) {
     context->Resources.GetProject(bank);
+    const bool output = context->Buses.OwnsOutput(bank);
+    if (output) context->StopAll(true);
     for (const auto& entry : context->Events) if (auto instance = entry.lock()) {
-        if (instance->state->BankId == bank) {
+        if (output || instance->state->BankId == bank) {
             instance->Stop(true);
             instance->state->Available = false;
             instance->state->Routing.reset();
         }
     }
+    if (output) context->Buses.ClearOutput();
     context->Resources.Unload(bank);
     context->Globals.Refresh(context->Resources);
     context->Buses.Refresh();
