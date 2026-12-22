@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Playback/Control/Nested.hpp"
 #include <cmath>
+#include <limits>
 namespace OpenFmod::Studio {
 NestedPlayback::NestedPlayback(const Library& library, const Bank::Guid& instrument, const AutomationBindings& bindings, const std::function<float()>& random, const EventVoiceFactory& factory)
     : model(library.Retain<Instrument>(instrument)), controls(library, *model, bindings, random) {
@@ -21,6 +22,9 @@ void NestedPlayback::apply(const AutomationInput& input, float gain, float pitch
     }
     for (const auto& parameter : definition.Parameters) {
         const auto value = controls.Get(parameter.PropertyId);
+        // FLT_MAX marks an unset override. Keep the child's own default if
+        // there is no corresponding parameter in the parent event.
+        if (value == std::numeric_limits<float>::max()) continue;
         const auto found = previous.find(parameter.PropertyId);
         if (found == previous.end() || found->second != value) {
             child->SetParameter(parameter.Parameter, value);

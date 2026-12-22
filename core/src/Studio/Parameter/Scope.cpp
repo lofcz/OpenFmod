@@ -12,6 +12,18 @@ ParameterScope::ParameterScope(const Library& library, const Event& event, Param
         add(library.Retain<Parameter>(library.Require<ParameterLayout>(id).ParameterId), &globals);
     }
 }
+void ParameterScope::Inherit(const ParameterScope& parent, const Instrument& instrument) {
+    // A shared parameter GUID means the outer event owns its live value and
+    // seek speed. A curve on the event instrument supplies an explicit override.
+    const auto& nested = std::get<EventInstrument>(instrument.Definition.Source);
+    for (const auto& parameter : nested.Parameters) {
+        if (instrument.Properties.count(parameter.PropertyId)) continue;
+        const auto outer = parent.entries.find(parameter.Parameter);
+        const auto local = entries.find(parameter.Parameter);
+        if (outer != parent.entries.end() && local != entries.end() && local->second.Owned)
+            local->second = Entry{outer->second.State, false};
+    }
+}
 void ParameterScope::Refresh(const Library& library) {
     if (!global) throw FormatError("Only the global parameter scope can be refreshed");
     if (refreshedLibrary == &library && refreshedRevision == library.GetRevision()) return;
@@ -73,7 +85,10 @@ Bank::Guid ParameterScope::FindId(const std::string& name) const {
 }
 void ParameterScope::SetValue(const Bank::Guid& id, float value, bool immediate) {
     auto& entry = require(id);
-    if (!entry.Owned) throw FormatError("Global parameter cannot be set through an event");
+    if (!entry.Owned) {
+        if (entry.State->IsGlobal()) throw FormatError("Global parameter cannot be set through an event");
+        return; // A nested instrument must not overwrite its parent's state.
+    }
     entry.State->SetValue(value, immediate);
 }
 void ParameterScope::SetAutomaticValue(const Bank::Guid& id, float value, bool immediate) {

@@ -24,7 +24,7 @@ std::unique_ptr<IPlayback> InstrumentFactory::create(const Bank::Guid& instrumen
     }
     if (std::holds_alternative<EventInstrument>(model.Definition.Source)) {
         return std::make_unique<NestedPlayback>(library, instrument, bindings, random,
-            [this, routing](const auto& event) { return events(event, routing); });
+            [this, routing, &model](const auto& event) { return events(event, routing, model); });
     }
     return std::make_unique<SoundPlayback>(library, sources, mixers(routing), instrument, bindings, random, sampleRate, programmer);
 }

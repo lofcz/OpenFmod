@@ -31,7 +31,11 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
             if (!Routing) throw FormatError("Audio instrument belongs to an event without a master bus");
             return Context->Buses.GetMixer(bus, Routing->Scope);
         },
-        [this](const auto& child, const auto& bus) { return Context->Create(child, Routing, bus); }, *this,
+        [this](const auto& child, const auto& bus, const Instrument& instrument) {
+            auto instance = Context->Create(child, Routing, bus);
+            instance->GetDetails().Parameters.Inherit(Parameters, instrument);
+            return instance;
+        }, *this,
         [this](const auto& name) {
             if (Programmer) return Programmer(name);
             if (!Context->Programmer) throw FormatError("Programmer sound provider is missing");
