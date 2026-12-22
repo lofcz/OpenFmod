@@ -37,6 +37,12 @@ MixControls BusGraph::baseLevels(const Bus& bus, const std::optional<MixControls
     return levels;
 }
 std::uint64_t BusGraph::resolve(const Bank::Guid& bus, std::uint64_t scope, EventCreationProfile* profile) {
+    // A materialized local bus belongs to this scope until RemoveScope.
+    // Inherited and shared buses still require the normal parent walk.
+    if (scope) {
+        const auto local = nodes.find({scope, bus});
+        if (local != nodes.end()) return local->second.AudioId;
+    }
     const auto identity = key(bus, scope);
     if (const auto found = nodes.find(identity); found != nodes.end()) return found->second.AudioId;
     if (!resolving.insert(identity).second) throw FormatError("Cyclic bus routing");

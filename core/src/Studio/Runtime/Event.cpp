@@ -19,9 +19,12 @@ bool EventInstance::IsOneshot() const { return state->Oneshot; }
 const Bank::Guid& EventInstance::GetId() const { return state->Model->Definition.Id; }
 void EventInstance::SetMix(float gain, float pitch) {
     if (!std::isfinite(gain) || gain < 0 || !std::isfinite(pitch) || pitch <= 0) throw FormatError("Invalid event mix controls");
-    if (state->Routing) {
-        state->Context->Buses.SetVolume(state->Model->Definition.MasterBus, gain, state->Routing->Scope);
-        state->Context->Buses.SetPitch(state->Model->Definition.MasterBus, pitch, state->Routing->Scope);
+    // Nested instruments resend their mix at every scheduler boundary.
+    // Only this instance owns its scoped user gain/pitch. Snapshots and
+    // automation independently reapply base levels with those multipliers.
+    if (state->Routing && (state->Gain != gain || state->Pitch != pitch)) {
+        if (state->Gain != gain) state->Context->Buses.SetVolume(state->Model->Definition.MasterBus, gain, state->Routing->Scope);
+        if (state->Pitch != pitch) state->Context->Buses.SetPitch(state->Model->Definition.MasterBus, pitch, state->Routing->Scope);
     }
     state->Gain = gain;
     state->Pitch = pitch;

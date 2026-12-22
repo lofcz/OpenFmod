@@ -34,7 +34,10 @@ void EventState::updateMix(const AutomationInput& input, double milliseconds) {
     }
     for (auto& effect : EffectProperties) effect->Update(input, milliseconds);
     for (auto& [id, properties] : mix) {
-        properties->Update(input, milliseconds);
+        // Start always evaluates at zero, including retained instance
+        // restarts. Keep evaluating envelopes and modulation at every
+        // boundary, but only resubmit changes to this private scope.
+        if (!properties->UpdateChanged(input, milliseconds) && milliseconds != 0.) continue;
         if (id.second == Bank::Guid{})
             Context->Buses.SetLevels(id.first, properties->Get(0), properties->Get(1), Routing->Scope);
         else Context->Buses.SetSendLevel(id.first, id.second, properties->Get(0), Routing->Scope);
