@@ -81,6 +81,8 @@ void StandardEffect::Configure(const std::vector<EffectParameter>& parameters, s
             frequency = values[0];
             depth = std::clamp(values[1], 0.f, 1.f);
             break;
+        // Measures the signal for tools and passes it on unchanged.
+        case LoudnessMeter: break;
         default: throw FormatError("Unsupported effect processor: " + std::to_string(kind));
     }
 }
@@ -105,6 +107,7 @@ float StandardEffect::modulation(float p) const {
 
 void StandardEffect::Process(float* signal, std::size_t frames, std::size_t channels) {
     if (!channels || channels > 8) throw FormatError("Invalid effect channel layout");
+    if (kind == LoudnessMeter) return;
     if (delay > 0) {
         const auto size = (std::size_t(std::ceil(delay * 2)) + 4) * channels;
         if (stride != channels || line.size() < size) {

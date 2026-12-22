@@ -13,7 +13,8 @@ public:
 private:
     enum Kind : std::uint32_t {
         LowPass = 3, HighPass = 5, Echo = 6, Fader = 7, Flange = 8, Distortion = 9,
-        Limiter = 11, PitchShift = 13, Chorus = 14, SimpleLow = 20, Tremolo = 22, SimpleHigh = 26
+        Limiter = 11, PitchShift = 13, Chorus = 14, SimpleLow = 20, Tremolo = 22, SimpleHigh = 26,
+        LoudnessMeter = 30
     };
     float delayed(float distance, std::size_t channel) const;
     float modulation(float phase) const;
