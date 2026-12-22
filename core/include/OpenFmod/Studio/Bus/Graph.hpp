@@ -97,6 +97,7 @@ private:
     std::uint64_t nextScope{1};
     std::optional<std::uint64_t> registryRevision;
     bool connectionsDirty{true};
+    bool effectsDirty{true};
 };
 }
 #endif

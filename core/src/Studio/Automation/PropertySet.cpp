@@ -15,16 +15,22 @@ PropertySet::PropertySet(const Library& library, std::map<std::uint32_t, float> 
     automated = !properties.empty();
 }
 void PropertySet::Update(const AutomationInput& input, double milliseconds) {
+    UpdateChanged(input, milliseconds);
+}
+bool PropertySet::UpdateChanged(const AutomationInput& input, double milliseconds) {
+    bool changed = baseChanged;
     if (baseChanged) {
         for (auto& [id, entry] : entries) if (!entry.Instance) entry.Value = entry.Base;
         baseChanged = false;
     }
-    if (!automated) return;
+    if (!automated) return changed;
     for (auto& [id, entry] : entries) if (entry.Instance) {
         const auto result = entry.Instance->Evaluate(entry.Base, input, milliseconds);
         if (!std::isfinite(result)) throw FormatError("Nonfinite automated property");
+        changed |= entry.Value != result || std::signbit(entry.Value) != std::signbit(result);
         entry.Value = result;
     }
+    return changed;
 }
 float PropertySet::Get(std::uint32_t id) const {
     const auto found = entries.find(id);

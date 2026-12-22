@@ -12,6 +12,7 @@ float BusGraph::snapshotProperty(const Bank::Guid& target, std::uint32_t id, flo
     return snapshots.Resolve(target, id, base, type, mapping);
 }
 void BusGraph::applySnapshots(Node& node) {
+    effectsDirty = true;
     const auto levels = baseLevels(*node.Model, node.AnimatedLevels);
     node.BaseGain = VolumeGain(levels.VolumeDecibels);
     node.BasePitch = PitchRatio(levels.PitchSemitones);

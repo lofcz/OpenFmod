@@ -7,6 +7,7 @@ class PropertySet {
 public:
     PropertySet(const Library& library, std::map<std::uint32_t, float> base, const std::map<std::uint32_t, Property>& properties, const AutomationBindings& bindings, const std::function<float()>& random);
     void Update(const AutomationInput& input, double milliseconds);
+    bool UpdateChanged(const AutomationInput& input, double milliseconds);
     float Get(std::uint32_t id) const;
     void SetBase(std::uint32_t id, float value);
     void ProcessMeter(std::uint32_t property, const Bank::Guid& modulator, float peak, float energy, double milliseconds);

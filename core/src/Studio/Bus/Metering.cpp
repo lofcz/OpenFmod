@@ -15,8 +15,14 @@ std::vector<Bank::Guid> BusGraph::sourceBuses(const Bank::Guid& target) const {
 void BusGraph::updateEffects(std::size_t frames) {
     const auto milliseconds = static_cast<double>(frames) * 1000 / sampleRate;
     effectMilliseconds += milliseconds;
+    // Keep metering and evaluating every block. Only a successful pass can
+    // reuse global effects, and only while their library and inputs agree.
+    const bool refresh = effectsDirty || registryRevision != library.GetRevision();
+    effectsDirty = true;
     for (auto& [identity, node] : nodes) {
         if (node.EffectProperties.empty()) continue;
+        // Scoped effects may have been updated externally by the owning event.
+        bool changed = refresh || identity.first != 0;
         for (auto& [id, properties] : node.EffectProperties) {
             for (const auto& [propertyId, property] : node.EffectModels.at(id)->Properties) {
                 for (const auto& modulator : property.Modulators) {
@@ -36,15 +42,17 @@ void BusGraph::updateEffects(std::size_t frames) {
             }
             if (!identity.first && !node.failedControls.count(id)) {
                 try {
-                    properties->Update({}, effectMilliseconds);
+                    changed |= properties->UpdateChanged({}, effectMilliseconds);
                 } catch (const FormatError& error) {
                     if (!graph.RenderError) throw;
+                    changed = true;
                     node.failedControls.insert(id);
                     graph.RenderError(error.what());
                 }
             }
         }
-        applySnapshots(node);
+        if (changed) applySnapshots(node);
     }
+    effectsDirty = false;
 }
 }
