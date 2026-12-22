@@ -35,10 +35,12 @@ float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContributi
         while (end < sorted.size() && sorted[end]->Priority == sorted[begin]->Priority) ++end;
         const bool additive = sorted[begin]->Additive && type == AutomationType::Volume;
         const auto apply = [&](float value, float weight) {
-            result += ((additive ? result * value : value) - result) * weight;
+            result = std::lerp(result, additive ? result * value : value, weight);
         };
-        float sum = 0;
-        float total = 0;
+        // Keep weighted endpoints exact during fades. Rounding the product
+        // to float can push a constant 100% reverb density past its limit.
+        double sum = 0;
+        double total = 0;
         float maximum = 0;
         for (auto index = begin; index < end; ++index) {
             const auto& value = *sorted[index];
@@ -46,12 +48,12 @@ float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContributi
             const float target = toLinear(value.Value);
             if (value.Resolution == SnapshotResolution::Replace) apply(target, weight);
             else {
-                sum += target * weight;
+                sum += static_cast<double>(target) * weight;
                 total += weight;
                 maximum = std::max(maximum, weight);
             }
         }
-        if (total > 0) apply(sum / total, maximum);
+        if (total > 0) apply(static_cast<float>(sum / total), maximum);
         begin = end;
     }
     return fromLinear(result);
