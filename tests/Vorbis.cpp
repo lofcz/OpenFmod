@@ -7,6 +7,7 @@
 #include <cmath>
 #include <future>
 #include <stdexcept>
+#include <vector>
 namespace {
 class HeaderCache final : public OpenFmod::Sound::Vorbis::ISetupCache {
 public:
@@ -137,4 +138,26 @@ void checkSignal(int channels, float quality) {
 void CheckVorbis() {
     checkSignal(1, 0.4f);
     checkSignal(2, 0.24f);
+    // Checksums that FMOD's banks name for low rates. They cover every bit of
+    // the assembled setup.
+    struct { std::uint32_t Channels, Checksum; std::vector<std::uint32_t> Rates; long Short, Long; } expected[] = {
+        {1, 971305882, {8000, 11000, 11025}, 256, 256}, {2, 1498003603, {8000, 11000, 11025}, 256, 256},
+        {1, 1783903935, {16000, 22050, 24000}, 256, 2048}, {2, 3616616713, {16000, 22050, 24000}, 256, 2048}};
+    for (const auto& setup : expected) for (const auto rate : setup.Rates) {
+        OpenFmod::Sound::Vorbis::SetupRegistry registry;
+        const auto headers = registry.Resolve(rate, setup.Channels, setup.Checksum);
+        registry.Prepare(rate, setup.Channels, setup.Checksum);
+        OpenFmod::Sound::Vorbis::State state;
+        ogg_packet packet{};
+        packet.b_o_s = 1;
+        for (auto bytes : headers->Packets) {
+            packet.packet = bytes.data();
+            packet.bytes = static_cast<long>(bytes.size());
+            if (vorbis_synthesis_headerin(&state.Info, &state.Comment, &packet)) throw std::runtime_error("Low-rate headers are not valid");
+            packet.b_o_s = 0;
+        }
+        if (vorbis_info_blocksize(&state.Info, 0) != setup.Short || vorbis_info_blocksize(&state.Info, 1) != setup.Long) {
+            throw std::runtime_error("Low-rate setup has other block sizes");
+        }
+    }
 }

@@ -1,5 +1,6 @@
 #include "OpenFmod/Sound/Vorbis/Setup.hpp"
 #include "OpenFmod/Sound/Vorbis/DecoderSetup.hpp"
+#include "OpenFmod/Sound/Vorbis/LowRate.hpp"
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
@@ -25,6 +26,19 @@ std::shared_ptr<Headers> generate(std::uint32_t rate, std::uint32_t channels, in
     for (std::size_t index = 0; index < packets.size(); ++index) {
         result->Packets[index].assign(packets[index].packet, packets[index].packet + packets[index].bytes);
     }
+    return result;
+}
+// FMOD's own setup for a rate below 26 kHz, at the quality its banks use.
+std::shared_ptr<Headers> generateLowRate(std::uint32_t rate, std::uint32_t channels) {
+    auto result = generate(rate, channels, 30, 1);
+    const auto sizes = result->Packets[0].at(28);
+    const BlockSizes from{1u << (sizes & 15), 1u << (sizes >> 4)};
+    // One block size below 15 kHz. The 44.1 kHz setups of quality 0 and 30
+    // start with the floors for 128 lines, coarse and fine.
+    const bool single = from.Short == from.Long;
+    const BlockSizes to{256, single ? 256u : 2048u};
+    result->Packets[2] = CombineSetup(result->Packets[2], from, generate(44100, channels, single ? 0 : 30, 1)->Packets[2], to, channels);
+    SetBlockSizes(result->Packets[0], to);
     return result;
 }
 }
@@ -57,6 +71,13 @@ std::shared_ptr<const Headers> SetupRegistry::Resolve(std::uint32_t rate, std::u
             }
             published.insert(key);
             return headers.emplace(key, std::move(stored)).first->second;
+        }
+    }
+    if (rate < 26000 && channels <= 2) {
+        auto candidate = generateLowRate(rate, channels);
+        const auto& packet = candidate->Packets[2];
+        if (Binary::Crc32({reinterpret_cast<const char*>(packet.data()), packet.size()}) == expected) {
+            return publish(key, headers.emplace(key, std::move(candidate)).first->second);
         }
     }
     auto& position = positions[{rate, channels}];
