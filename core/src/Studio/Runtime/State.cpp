@@ -52,7 +52,8 @@ void EventState::Start(const SoundStart& position) {
     automationCursor = {};
     controllerOverrides.clear();
     ending = false;
-    started = updated = Context->Clock.GetTick();
+    pausedTicks = 0;
+    started = updated = localTick();
     plannedUntil = started;
     const auto offset = static_cast<double>(position.OffsetTicks) + static_cast<double>(duration) * position.OffsetPercent / 100;
     if (offset > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline offset overflow");
@@ -66,7 +67,7 @@ void EventState::Start(const SoundStart& position) {
         [this](auto tick, auto mode, auto interval) {
             if (!mode) return tick;
             if (!Timeline) throw FormatError("Instrument quantization requires an event timeline");
-            const auto now = Context->Clock.GetTick();
+            const auto now = localTick();
             if (tick < now) throw FormatError("Quantized event time is in the past");
             const auto target = static_cast<std::uint64_t>(Position) + tick - now;
             return tick + TempoGrid(Timeline->Definition.Tempo).Quantize(target, static_cast<QuantizationMode>(mode), interval) - target;
@@ -81,9 +82,19 @@ void EventState::Start(const SoundStart& position) {
     for (const auto& instrument : Model->Definition.Instruments) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
     Update();
 }
+void EventState::SetPaused(bool value) {
+    if (pausedAt.has_value() == value || State == PlaybackState::Stopped) return;
+    if (value) pausedAt = Context->Clock.GetTick();
+    else {
+        pausedTicks += Context->Clock.GetTick() - *pausedAt;
+        pausedAt.reset();
+    }
+    if (Routing) Context->Buses.SetPaused(Routing->Scope, value);
+}
 void EventState::Stop(bool immediate) {
+    SetPaused(false);
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
-    const auto tick = Context->Clock.GetTick();
+    const auto tick = localTick();
     Instruments->Stop(immediate, tick);
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(static_cast<double>(tick - started) / 48);
     if (!immediate && EventProperties) EventProperties->Release(static_cast<double>(tick - started) / 48);

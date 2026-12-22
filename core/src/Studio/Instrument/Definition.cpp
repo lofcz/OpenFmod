@@ -6,7 +6,11 @@ InstrumentDefinition ReadInstrumentDefinition(std::string_view type, std::string
     InstrumentDefinition result;
     result.Id = Bank::ReadGuid(reader);
     if (type == "WAIB") {
-        result.Source = WaveInstrument{Bank::ReadGuid(reader)};
+        // An unassigned wave still occupies its weighted playlist slot.
+        // Finish that layer without looking up a sample or losing its siblings.
+        const auto wave = Bank::ReadGuid(reader);
+        if (wave == Bank::Guid{}) result.Source = SilenceInstrument{};
+        else result.Source = WaveInstrument{wave};
     } else if (type == "MUIB") {
         result.Source = MultiInstrument{};
     } else if (type == "SPIB") {

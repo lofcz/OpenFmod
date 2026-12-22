@@ -20,6 +20,7 @@ struct Graph::Bus {
     std::size_t feedbackStart{};
     float gain{1};
     bool hasSignal{};
+    bool paused{};
     float pitch{1};
     float effectivePitch{1};
     float pendingPitch{1};
@@ -32,6 +33,7 @@ Graph::Graph(std::uint32_t sampleRate, Mixer::Access access) : sampleRate(sample
     order.push_back(buses.emplace(0, std::make_unique<Bus>(sampleRate, 0, nullptr, SpeakerMode::Stereo, access)).first->second.get());
 }
 Graph::~Graph() = default;
+void Graph::SetPaused(std::uint64_t id, bool paused) { requireBus(id).paused = paused; }
 Graph::Bus& Graph::requireBus(std::uint64_t id) {
     const auto found = buses.find(id);
     if (found == buses.end()) throw FormatError("Unknown audio bus");
@@ -194,13 +196,14 @@ void Graph::Render(float* stereo, std::size_t frames) {
     }
     if (!frames) {
         for (auto& [id, bus] : buses) {
-            bus->mixer.Render(nullptr, 0);
+            if (!bus->paused) bus->mixer.Render(nullptr, 0);
             static_cast<void>(id);
         }
         return;
     }
     for (auto& entry : buses) {
         auto& node = *entry.second;
+        if (node.paused) { node.hasSignal = false; continue; }
         node.buffer.resize(frames * SpeakerChannels(node.layout));
         node.hasSignal = node.mixer.render(node.buffer.data(), frames, false, RenderError);
         if (!node.feedback.empty()) {
@@ -215,6 +218,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
     }
     for (auto* bus : order) {
         auto& node = *bus;
+        if (node.paused) continue;
         if (!node.hasSignal && node.before.empty() && node.after.empty()) continue;
         if (!node.hasSignal) {
             std::fill(node.buffer.begin(), node.buffer.end(), 0.0f);
@@ -227,6 +231,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
                     auto& send = **route;
                     if (!send.Gain) continue;
                     auto& destination = requireBus(send.Destination);
+                    if (destination.paused) continue;
                     if (!send.Matrix || send.InputLayout != layout) {
                         send.Matrix.emplace(layout, destination.layout);
                         send.InputLayout = layout;
@@ -272,6 +277,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
         }
         if (node.parentBus) {
             auto& parent = *node.parentBus;
+            if (parent.paused) continue;
             if (!parent.hasSignal) {
                 std::fill(parent.buffer.begin(), parent.buffer.end(), 0.0f);
                 parent.hasSignal = true;
@@ -298,6 +304,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
 std::optional<std::uint64_t> Graph::PruneAndGetNextEnd() {
     std::optional<std::uint64_t> result;
     for (auto& entry : buses) {
+        if (entry.second->paused) continue;
         const auto end = entry.second->mixer.PruneAndGetNextEnd();
         if (end && (!result || *end < *result)) result = end;
     }
@@ -306,6 +313,7 @@ std::optional<std::uint64_t> Graph::PruneAndGetNextEnd() {
 std::optional<std::uint64_t> Graph::FramesUntilNextEnd() const {
     std::optional<std::uint64_t> result;
     for (const auto& [id, bus] : buses) {
+        if (bus->paused) continue;
         const auto end = bus->mixer.FramesUntilNextEnd();
         if (end && (!result || *end < *result)) result = end;
         static_cast<void>(id);

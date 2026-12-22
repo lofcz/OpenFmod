@@ -11,6 +11,7 @@ public:
     EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile);
     void Start(const SoundStart& position);
     void Stop(bool immediate);
+    void SetPaused(bool value);
     void End(bool cutOff);
     void Prepare(std::uint32_t ticks);
     void Update();
@@ -47,6 +48,9 @@ public:
     std::vector<std::shared_ptr<PropertySet>> EffectProperties;
     std::uint32_t Position{};
 private:
+    std::optional<std::uint64_t> pausedAt;
+    std::uint64_t pausedTicks{};
+    std::uint64_t localTick() const { return Context->Clock.GetTick() - pausedTicks; }
     struct CursorFrame {
         std::uint32_t Position{};
         TimelineRole Role{};

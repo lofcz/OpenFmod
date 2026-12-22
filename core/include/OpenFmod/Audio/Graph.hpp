@@ -19,6 +19,7 @@ public:
     void RemoveDependency(std::uint64_t source, std::uint64_t consumer);
     void RemoveDependencies(const std::set<std::pair<std::uint64_t, std::uint64_t>>& edges);
     Mixer& GetMixer(std::uint64_t bus);
+    void SetPaused(std::uint64_t bus, bool paused);
     void SetGain(std::uint64_t bus, float gain);
     void SetPitch(std::uint64_t bus, float pitch);
     // A non-destructive branch in the pre/post-fader chain. The owner

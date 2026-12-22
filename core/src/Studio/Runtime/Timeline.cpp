@@ -1,8 +1,8 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
 namespace OpenFmod::Studio {
 void EventState::Prepare(std::uint32_t ticks) {
-    if (!Transport || !ticks || State == PlaybackState::Stopped || State == PlaybackState::Stopping) return;
-    const auto begin = Context->Clock.GetTick();
+    if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped || State == PlaybackState::Stopping) return;
+    const auto begin = localTick();
     spans.clear();
     auto tick = begin;
     Transport->Advance(ticks, Input().Parameters, [this] { return Context->Random(); }, [this, &tick](const auto& span) {
@@ -15,8 +15,8 @@ void EventState::Prepare(std::uint32_t ticks) {
     plannedUntil = begin + ticks;
 }
 void EventState::Update() {
-    if (State == PlaybackState::Stopped) return;
-    const auto now = Context->Clock.GetTick();
+    if (pausedAt || State == PlaybackState::Stopped) return;
+    const auto now = localTick();
     Parameters.Advance(static_cast<double>(now - updated) / 48000);
     updated = now;
     if (now >= plannedUntil) Position = plannedPosition;
@@ -47,9 +47,12 @@ void EventState::Update() {
     if (State == PlaybackState::Stopping && audioFinished && mixFinished(static_cast<double>(now - started) / 48) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
-    if (State == PlaybackState::Stopped) return {};
+    if (pausedAt || State == PlaybackState::Stopped) return {};
     auto result = Instruments->NextStart();
     if (!actions.empty() && (!result || actions.front().Tick < *result)) result = actions.front().Tick;
+    // Instrument and timeline action times are local to this event. The
+    // scheduler compares boundaries from all events on the global clock.
+    if (result) *result += pausedTicks;
     return result;
 }
 void EventState::StartEvent(const Bank::Guid& event) {
