@@ -22,10 +22,18 @@ std::string text(const OpenFmod::Bank::Guid& id) {
 }
 int main(int count, char** arguments) {
     if (count < 3) {
-        std::cerr << "Usage: OpenFmodPlayBanks SECONDS BANK...\n";
+        std::cerr << "Usage: OpenFmodPlayBanks SECONDS[:PART/PARTS] BANK...\n";
         return 2;
     }
-    const auto seconds = std::stod(arguments[1]);
+    // Parts split the events between processes: 0.1:0/4, 0.1:1/4, ...
+    const std::string amount = arguments[1];
+    const auto seconds = std::stod(amount);
+    std::size_t part = 0;
+    std::size_t parts = 1;
+    if (const auto colon = amount.find(':'); colon != std::string::npos) {
+        part = std::stoul(amount.substr(colon + 1));
+        parts = std::stoul(amount.substr(amount.find('/', colon) + 1));
+    }
     std::size_t failures = 0;
     OpenFmod::Studio::System system(48000);
     for (int index = 2; index < count; ++index) {
@@ -39,9 +47,13 @@ int main(int count, char** arguments) {
         }
     }
     const auto events = system.GetEvents();
+    std::size_t played = 0;
+    std::size_t position = 0;
     std::size_t audible = 0;
     std::vector<float> block(960);
     for (const auto& id : events) {
+        if (position++ % parts != part) continue;
+        ++played;
         try {
             const auto event = system.CreateInstance(id);
             event->Start();
@@ -53,11 +65,14 @@ int main(int count, char** arguments) {
             if (peak > 0) ++audible;
             event->Stop(true);
         } catch (const std::exception& error) {
-            std::cout << "event " << text(id) << ' ' << system.GetPath(id) << ": " << error.what() << '\n';
+            std::string path;
+            try { path = system.GetPath(id) + ' '; }
+            catch (const std::exception&) {} // No string bank names it.
+            std::cout << "event " << text(id) << ' ' << path << "- " << error.what() << '\n';
             ++failures;
         }
         system.StopAll();
     }
-    std::cout << count - 2 << " banks, " << events.size() << " events, " << audible << " audible, " << failures << " failures\n";
+    std::cout << count - 2 << " banks, " << events.size() << " events, " << played << " played, " << audible << " audible, " << failures << " failures\n";
     return failures != 0;
 }

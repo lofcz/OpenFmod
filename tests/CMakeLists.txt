@@ -10,7 +10,7 @@ target_sources(OpenFmodChecks PRIVATE Studio/Oscillator.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/StreamPool.cpp)
 set_target_properties(OpenFmodChecks PROPERTIES CXX_EXTENSIONS OFF)
 add_test(NAME OpenFmodChecks COMMAND OpenFmodChecks)
-# Load and play a game's own banks: OpenFmodPlayBanks SECONDS BANK...
+# Load and play a game's own banks: OpenFmodPlayBanks SECONDS[:PART/PARTS] BANK...
 add_executable(OpenFmodPlayBanks PlayBanks.cpp)
 target_link_libraries(OpenFmodPlayBanks PRIVATE OpenFmod::OpenFmod)
 set_target_properties(OpenFmodPlayBanks PROPERTIES CXX_EXTENSIONS OFF)
