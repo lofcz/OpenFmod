@@ -10,6 +10,7 @@ class Library {
 public:
     std::uint64_t GetRevision() const;
     Bank::Guid Load(std::string bytes);
+    Bank::Guid Load(Project project);
     void Unload(const Bank::Guid& id);
     std::shared_ptr<const Project> GetProject(const Bank::Guid& id) const;
     Bank::Guid FindId(const std::string& path) const;
@@ -52,6 +53,7 @@ private:
     void add(const std::shared_ptr<const Project>& project);
     std::map<Bank::Guid, std::shared_ptr<const Project>> projects;
     std::map<ResourceKey, Entry> objects;
+    std::map<ResourceKey, Entry> shadowed;
     std::map<std::string, Bank::Guid> paths;
     std::uint64_t revision{};
 };

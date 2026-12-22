@@ -3,8 +3,9 @@
 namespace OpenFmod::Studio {
 System::System(std::uint32_t sampleRate, std::uint32_t seed) : context(std::make_shared<RuntimeContext>(sampleRate, seed)) {}
 System::~System() { context->StopAll(true); }
-Bank::Guid System::LoadBank(std::string bytes) {
-    const auto bank = context->Resources.Load(std::move(bytes));
+Bank::Guid System::LoadBank(std::string bytes) { return LoadBank(ReadProject(std::move(bytes))); }
+Bank::Guid System::LoadBank(Project project) {
+    const auto bank = context->Resources.Load(std::move(project));
     context->Globals.Refresh(context->Resources);
     context->Buses.Refresh();
     return bank;

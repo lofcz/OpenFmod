@@ -25,10 +25,23 @@ void Library::add(const std::shared_ptr<const Project>& project) {
         const ResourceKey key{typeid(*resource), id};
         const auto found = objects.find(key);
         if (found != objects.end()) {
-            bool same = Resource(resource).index() == found->second.Value.index();
+            // The newer project owns shared GUIDs regardless of load order.
+            // Retain a separate comparison entry for shadowed legacy objects:
+            // a conflict within either format must fail now, not during unload.
+            const Entry* existing = &found->second;
+            if (project->Version == 134 && existing->Owner->Version != 134) {
+                const auto [legacy, inserted] = shadowed.emplace(key, Entry{resource, project});
+                if (inserted) return;
+                existing = &legacy->second;
+            } else if (project->Version != 134 && existing->Owner->Version == 134) {
+                shadowed.emplace(key, std::move(found->second));
+                found->second = Entry{resource, project};
+                return;
+            }
+            bool same = Resource(resource).index() == existing->Value.index();
             if constexpr (std::is_same_v<std::decay_t<decltype(*resource)>, Sound::Sample>) {
-                same = same && sameSample(*resource, *std::get<const Sound::Sample*>(found->second.Value));
-            } else same = same && project->EncodedObjects.at(key) == found->second.Owner->EncodedObjects.at(key);
+                same = same && sameSample(*resource, *std::get<const Sound::Sample*>(existing->Value));
+            } else same = same && project->EncodedObjects.at(key) == existing->Owner->EncodedObjects.at(key);
             if (!same) throw FormatError(std::string("Loaded banks contain conflicting resource definitions: ") + typeid(*resource).name());
         } else objects.emplace(key, Entry{resource, project});
     };
@@ -60,9 +73,10 @@ void Library::add(const std::shared_ptr<const Project>& project) {
     }
 }
 std::uint64_t Library::GetRevision() const { return revision; }
-Bank::Guid Library::Load(std::string bytes) {
+Bank::Guid Library::Load(std::string bytes) { return Load(ReadProject(std::move(bytes))); }
+Bank::Guid Library::Load(Project parsed) {
     if (revision == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Library revision overflow");
-    const auto project = std::make_shared<const Project>(ReadProject(std::move(bytes)));
+    const auto project = std::make_shared<const Project>(std::move(parsed));
     Library staged = *this;
     staged.add(project);
     ++staged.revision;

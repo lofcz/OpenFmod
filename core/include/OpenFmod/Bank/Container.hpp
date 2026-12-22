@@ -15,6 +15,7 @@ struct Chunk {
     std::string_view Data(std::string_view bytes) const;
     void ValidateCount(std::string_view bytes) const;
 };
+Chunk ReadCollection(std::string_view bytes);
 Chunk ReadContainer(std::string_view bytes);
 }
 #endif

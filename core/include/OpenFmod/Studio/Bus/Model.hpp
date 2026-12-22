@@ -23,6 +23,6 @@ struct Bus {
     std::uint32_t ChannelOrder{};
     std::map<std::uint32_t, Property> Properties;
 };
-Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk);
+Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk, bool legacy134 = false);
 }
 #endif

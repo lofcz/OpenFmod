@@ -10,6 +10,10 @@ void SourceLibrary::SetPcmCache(std::shared_ptr<IPcmCache> cache) {
 }
 std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::Guid& wave, std::shared_ptr<const Sound::Sample> sample) {
     auto found = decoded.find(wave);
+    if (found != decoded.end() && found->second.Sample != sample) {
+        decoded.erase(found);
+        found = decoded.end();
+    }
     if (found == decoded.end()) {
         const Audio::Format format{sample->Rate, sample->Channels, sample->Frames};
         if (!format.Rate || !format.Channels || !format.Frames) throw FormatError("Invalid PCM source format");
@@ -52,7 +56,8 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     auto sample = library.Retain<Sound::Sample>(wave);
     const auto owner = library.GetOwner<Sound::Sample>(wave);
     const auto mode = owner->Sources.Waves.at(wave).Mode;
-    if (const auto found = decoded.find(wave); found != decoded.end()) return std::make_unique<Audio::PcmSource>(found->second.Pcm);
+    if (const auto found = decoded.find(wave); found != decoded.end() && found->second.Sample == sample)
+        return std::make_unique<Audio::PcmSource>(found->second.Pcm);
     switch (mode) {
         case Bank::LoadingMode::Compressed:
         case Bank::LoadingMode::Streaming:
@@ -65,11 +70,9 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
 }
 void SourceLibrary::PruneDecoded() {
     for (auto entry = decoded.begin(); entry != decoded.end();) {
-        if (!library.Contains<Sound::Sample>(entry->first)) entry = decoded.erase(entry);
-        else {
-            entry->second.Sample = library.Retain<Sound::Sample>(entry->first);
-            ++entry;
-        }
+        if (!library.Contains<Sound::Sample>(entry->first)
+            || library.Retain<Sound::Sample>(entry->first) != entry->second.Sample) entry = decoded.erase(entry);
+        else ++entry;
     }
 }
 }

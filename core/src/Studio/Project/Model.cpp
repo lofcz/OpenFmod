@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Project/Model.hpp"
+#include "OpenFmod/Studio/Effect/Configuration.hpp"
 #include <set>
 namespace OpenFmod::Studio {
 namespace {
@@ -44,7 +45,8 @@ Project ReadProject(std::string bytes) {
     const auto& project = result.Structure.Require("LIST", "PROJ");
     Binary::Reader version(result.Structure.Require("FMT ").Data(data));
     result.Version = static_cast<std::uint32_t>(version.Unsigned(4));
-    if (result.Version < 139 || result.Version > 143) throw FormatError("Unsupported project format version");
+    const bool legacy = result.Version == 134;
+    if (!legacy && (result.Version < 139 || result.Version > 143)) throw FormatError("Unsupported project format version");
     Binary::Reader identity(project.Require("BNKI").Data(data));
     result.Id = Bank::ReadGuid(identity);
     result.Sources = Bank::ReadSources(data, result.Structure);
@@ -75,10 +77,12 @@ Project ReadProject(std::string bytes) {
                 if (!result.EncodedObjects.emplace(ResourceKey{typeid(value), id}, child.Data(data)).second) throw FormatError("Conflicting project object identity");
             };
             if (form == "IBSS" || form == "GBSS" || form == "MBSS" || form == "RBSS") {
-                auto value = ReadBus(data, child);
+                auto value = ReadBus(data, child, legacy);
                 store(result.Buses, value.Id, std::move(value));
             } else if (form == "EVTS") {
-                auto value = readPropertyModel(data, child, "EVNT", "EVTB", ReadEvent);
+                auto value = readPropertyModel(data, child, "EVNT", "EVTB", [&](std::string_view body) {
+                    return ReadEvent(body, legacy);
+                });
                 store(result.Events, value.Definition.Id, std::move(value));
             } else if (form == "MODS") {
                 auto value = readPropertyModel(data, child, "MODU", "MODB", ReadModulation);
@@ -91,12 +95,28 @@ Project ReadProject(std::string bytes) {
                 store(result.Instruments, value.Definition.Id, std::move(value));
             } else if (form == "BEFX") {
                 auto value = ReadEffect(data, child);
+                if (legacy && value.Type == 27) {
+                    if (value.Parameters.size() != 22) throw FormatError("Invalid legacy panner");
+                    // v134 stores attenuation on the panner itself. Supply
+                    // the later range and override slots so updates keep it.
+                    value.Parameters.emplace_back(std::string{});
+                    value.Parameters.emplace_back(true);
+                }
                 store(result.Effects, value.Id, std::move(value));
             } else if (form == "SEFX") {
                 auto value = ReadSend(data, child);
                 store(result.Sends, value.Id, std::move(value));
             } else if (form == "SCFX") {
-                auto value = ReadSidechain(data, child);
+                Sidechain value;
+                if (legacy) {
+                    if (child.Id != "SCEF") throw FormatError("Invalid legacy sidechain");
+                    Binary::Reader reader(child.Data(data));
+                    value.Id = Bank::ReadGuid(reader);
+                    value.LegacyFlag = reader.Boolean();
+                    value.Effects = Bank::ReadGuids(reader);
+                    value.Followers = Bank::ReadGuids(reader);
+                    reader.Finish();
+                } else value = ReadSidechain(data, child);
                 store(result.Sidechains, value.Id, std::move(value));
             } else if (form == "SNAS") {
                 auto value = ReadSnapshot(data, child);
@@ -126,6 +146,22 @@ Project ReadProject(std::string bytes) {
                 store(result.Mappings, id, std::move(value));
             } else throw FormatError("Unsupported nonempty project collection: " + form);
         });
+    }
+    if (legacy) {
+        for (auto& [id, model] : result.Events) {
+            auto& event = model.Definition;
+            const auto master = result.Buses.find(event.MasterBus);
+            if (master == result.Buses.end()) continue;
+            for (const auto* chain : {&master->second.PreEffects, &master->second.PostEffects}) {
+                for (const auto& item : *chain) {
+                    const auto effect = result.Effects.find(item.Id);
+                    if (effect == result.Effects.end() || effect->second.Type != 27) continue;
+                    const auto settings = PannerConfiguration(effect->second.Parameters);
+                    event.MinimumDistance = settings.MinimumDistance;
+                    event.MaximumDistance = settings.MaximumDistance;
+                }
+            }
+        }
     }
     return result;
 }

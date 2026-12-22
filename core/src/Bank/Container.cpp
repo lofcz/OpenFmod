@@ -45,6 +45,12 @@ void Chunk::ValidateCount(std::string_view bytes) const {
     count.Finish();
     if (expected != Children.size() - 1) throw FormatError("Bank list count mismatch");
 }
+Chunk ReadCollection(std::string_view bytes) {
+    auto chunks = readChunks(bytes, 0, 0);
+    if (chunks.size() != 1) throw FormatError("Expected one bank collection");
+    chunks.front().ValidateCount(bytes);
+    return std::move(chunks.front());
+}
 Chunk ReadContainer(std::string_view bytes) {
     Binary::Reader reader(bytes);
     Chunk result;

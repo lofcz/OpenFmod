@@ -28,6 +28,6 @@ struct Event {
     float MinimumDistance{};
     float MaximumDistance{};
 };
-Event ReadEvent(std::string_view bytes);
+Event ReadEvent(std::string_view bytes, bool legacy134 = false);
 }
 #endif

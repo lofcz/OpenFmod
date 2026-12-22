@@ -26,6 +26,7 @@ public:
     System(const System&) = delete;
     System& operator=(const System&) = delete;
     Bank::Guid LoadBank(std::string bytes);
+    Bank::Guid LoadBank(Project project);
     void SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache);
     void SetPcmCache(std::shared_ptr<IPcmCache> cache);
     void PrepareBank(const Bank::Guid& bank, bool decodeCompressed = false);

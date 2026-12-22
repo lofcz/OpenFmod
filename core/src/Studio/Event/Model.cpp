@@ -1,7 +1,7 @@
 #include "OpenFmod/Studio/Event/Model.hpp"
 #include <cmath>
 namespace OpenFmod::Studio {
-Event ReadEvent(std::string_view bytes) {
+Event ReadEvent(std::string_view bytes, bool legacy134) {
     Binary::Reader reader(bytes);
     Event result;
     result.Id = Bank::ReadGuid(reader);
@@ -40,8 +40,10 @@ Event ReadEvent(std::string_view bytes) {
         result.ParameterIds.push_back(entry.Unsigned(8));
     }
     result.Instruments = Bank::ReadGuids(reader);
-    result.MinimumDistance = reader.Float();
-    result.MaximumDistance = reader.Float();
+    if (!legacy134) {
+        result.MinimumDistance = reader.Float();
+        result.MaximumDistance = reader.Float();
+    }
     if (!result.MaximumInstances || result.Priority > 256 || result.Stealing > StealingMode::Furthest
         || result.SchedulingMode > 4) throw FormatError("Invalid event playback settings");
     if (!std::isfinite(result.DopplerPercent) || result.DopplerPercent < 0

@@ -24,7 +24,7 @@ void readLayouts(Binary::Reader& reader, std::vector<BusEffect>& effects) {
     }
 }
 }
-Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk) {
+Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk, bool legacy134) {
     if (chunk.Id != "LIST" || chunk.Children.size() != 3) throw FormatError("Invalid bus container");
     Bus result;
     std::string_view header;
@@ -38,7 +38,7 @@ Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk) {
     result.Routing = ReadRouting(identity);
     identity.Finish();
     Binary::Reader reader(chunk.Require("BUS ").Data(bytes));
-    result.Flags = static_cast<std::uint32_t>(reader.Unsigned(4));
+    result.Flags = static_cast<std::uint32_t>(reader.Unsigned(legacy134 ? 1 : 4));
     result.ChannelLayout = static_cast<std::uint32_t>(reader.Unsigned(4));
     result.PreEffects = readEffects(reader);
     result.PostEffects = readEffects(reader);
@@ -48,7 +48,7 @@ Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk) {
     readLayouts(reader, result.PreEffects);
     readLayouts(reader, result.PostEffects);
     result.ChannelIndex = static_cast<std::int32_t>(reader.Signed(4));
-    result.ChannelOrder = static_cast<std::uint32_t>(reader.Unsigned(4));
+    if (!legacy134) result.ChannelOrder = static_cast<std::uint32_t>(reader.Unsigned(4));
     reader.Finish();
     result.Properties = ReadProperties(bytes, chunk.Require("LIST", "PRPS"));
     if (result.MaximumInstances < 1 || result.StealingMode < 0 || result.StealingMode > 4
