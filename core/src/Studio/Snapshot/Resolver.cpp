@@ -3,6 +3,16 @@
 #include <algorithm>
 #include <cmath>
 namespace OpenFmod::Studio {
+namespace {
+// Interpolate without leaving [from, to]: both endpoints are exact and equal
+// inputs give that value back. C++20's std::lerp does the same.
+float interpolate(float from, float to, float weight) {
+    if ((from <= 0 && to >= 0) || (from >= 0 && to <= 0)) return weight * to + (1 - weight) * from;
+    if (weight == 1) return to;
+    const auto value = from + weight * (to - from);
+    return to > from ? std::min(value, to) : std::max(value, to);
+}
+}
 SnapshotResolver::SnapshotResolver(AutomationType type, const Mapping* mapping) : type(type), mapping(mapping) {
     if (type != AutomationType::Normal && type != AutomationType::Volume) throw FormatError("Invalid snapshot property type");
 }
@@ -35,7 +45,7 @@ float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContributi
         while (end < sorted.size() && sorted[end]->Priority == sorted[begin]->Priority) ++end;
         const bool additive = sorted[begin]->Additive && type == AutomationType::Volume;
         const auto apply = [&](float value, float weight) {
-            result = std::lerp(result, additive ? result * value : value, weight);
+            result = interpolate(result, additive ? result * value : value, weight);
         };
         // Keep weighted endpoints exact during fades. Rounding the product
         // to float can push a constant 100% reverb density past its limit.

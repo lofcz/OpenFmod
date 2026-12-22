@@ -1,7 +1,6 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
 #include "OpenFmod/Audio/Reverb/Reverb.hpp"
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Audio {
@@ -111,7 +110,7 @@ void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     }
     // Until the first predelay write since construction or reset, all delay
     // taps and filters are zero. Never skip a tail once processing has begun.
-    const auto silent = [](float x) { return std::bit_cast<std::uint32_t>(x) == 0; };
+    const auto silent = [](float x) { return x == 0 && !std::signbit(x); };
     if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) {
         previous = parameters;
         return;
