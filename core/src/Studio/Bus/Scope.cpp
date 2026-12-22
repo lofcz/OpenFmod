@@ -8,7 +8,7 @@ std::uint64_t BusGraph::CreateScope(const Event& event, std::uint64_t parentScop
     if (parentScope && !scopes.count(parentScope)) throw FormatError("Unknown parent bus scope");
     Refresh();
     const auto id = nextScope++;
-    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope};
+    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope, {}};
     scope.Local.insert(event.Groups.begin(), event.Groups.end());
     scopes.emplace(id, std::move(scope));
     try {

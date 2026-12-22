@@ -133,7 +133,7 @@ void CheckMultiPlayback() {
     PlaylistState playlists(library);
     InstrumentFactory factory(library, sources, bindings, playlists, [] { return 0.5f; }, 1000,
         [&](const auto&) -> Audio::Mixer& { return scheduledMixer; },
-        [](const auto&, const auto&) -> std::unique_ptr<IEventVoice> { throw std::runtime_error("Unexpected nested event"); }, commands);
+        [](auto&&...) -> std::unique_ptr<IEventVoice> { throw std::runtime_error("Unexpected nested event"); }, commands);
     EventInstruments scheduled(library, bindings, factory, [] { return 0.0f; }, [](auto tick, auto, auto) { return tick; });
     const TimelineTrigger first{1, 0, false};
     const TimelineTrigger second{1, 1, false};
