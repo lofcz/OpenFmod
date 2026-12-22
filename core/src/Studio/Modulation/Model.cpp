@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Modulation/Model.hpp"
 #include <cmath>
+#include <string>
 namespace OpenFmod::Studio {
 namespace {
 float readFinite(Binary::Reader& reader) {

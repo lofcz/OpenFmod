@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 namespace {
 using namespace OpenFmod::Studio;
 std::string record(std::uint32_t waveform, std::uint32_t sync, float phase) {

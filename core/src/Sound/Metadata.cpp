@@ -1,6 +1,7 @@
 #include "OpenFmod/Sound/Metadata.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <cmath>
+#include <string>
 namespace OpenFmod::Sound {
 void ReadMetadata(Sample& sample, std::uint32_t type, std::string_view bytes) {
     Binary::Reader reader(bytes);

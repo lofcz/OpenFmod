@@ -3,6 +3,7 @@
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
+#include <string>
 #include <vorbis/vorbisenc.h>
 #include <limits>
 namespace OpenFmod::Sound::Vorbis {

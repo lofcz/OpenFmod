@@ -1,6 +1,7 @@
 #ifndef OPENFMOD_STUDIO_EFFECT_VALUES_HPP
 #define OPENFMOD_STUDIO_EFFECT_VALUES_HPP
 #include "OpenFmod/Studio/Effect/Model.hpp"
+#include <string>
 namespace OpenFmod::Studio {
 class EffectValues {
 public:

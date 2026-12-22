@@ -4,6 +4,7 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace OpenFmod::Studio {
 namespace {

@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Playback/Multi.hpp"
 #include <stdexcept>
+#include <string>
 namespace {
 using namespace OpenFmod;
 using namespace OpenFmod::Studio;

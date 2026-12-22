@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Snapshot/Mix.hpp"
 #include <algorithm>
 #include <cmath>
+#include <string>
 namespace OpenFmod::Studio {
 bool SnapshotContribution::operator==(const SnapshotContribution& other) const {
     return Priority == other.Priority && Value == other.Value && Intensity == other.Intensity && Additive == other.Additive && Resolution == other.Resolution;

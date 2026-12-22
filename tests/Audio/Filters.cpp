@@ -4,6 +4,7 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 namespace {
@@ -46,7 +47,13 @@ void CheckFilters() {
             for (std::size_t frame = 0; frame < 128; ++frame) mono[frame] = input[frame * channels + channel];
             individual[channel].Process(mono.data(), 128, 1);
             for (std::size_t frame = 0; frame < 128; ++frame) {
-                if (mono[frame] != output[frame * channels + channel]) throw std::runtime_error("Equalizer leaked state across channels");
+                const float together = output[frame * channels + channel];
+                if (mono[frame] != together) {
+                    std::ostringstream message;
+                    message << "Equalizer leaked state across channels: channel " << channel << " of " << channels << ", frame " << frame
+                        << std::hexfloat << ", alone " << mono[frame] << ", together " << together;
+                    throw std::runtime_error(message.str());
+                }
             }
         }
     }
