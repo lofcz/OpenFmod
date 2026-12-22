@@ -11,6 +11,7 @@ class BusGraph {
 public:
     BusGraph(const Library& library, std::uint32_t sampleRate, Audio::Mixer::Access access = Audio::Mixer::Access::Synchronized);
     void Refresh();
+    void SetRenderErrorHandler(std::function<void(const char*)> fn) { graph.RenderError = std::move(fn); }
     void SetSnapshots(const std::vector<SnapshotLayer>& layers);
     std::uint64_t CreateScope(const Event& event, std::uint64_t parentScope = 0, std::optional<Bank::Guid> input = {}, EventCreationProfile* profile = nullptr);
     void RemoveScope(std::uint64_t scope);
@@ -41,6 +42,7 @@ private:
         float Level;
     };
     struct Node {
+        std::set<Bank::Guid> failedControls;
         std::uint64_t AudioId{};
         std::uint64_t ParentAudioId{};
         std::shared_ptr<const Bus> Model;

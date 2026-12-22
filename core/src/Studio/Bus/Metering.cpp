@@ -34,7 +34,15 @@ void BusGraph::updateEffects(std::size_t frames) {
                     properties->ProcessMeter(propertyId, modulator, meter.Peak, meter.Energy, milliseconds);
                 }
             }
-            if (!identity.first) properties->Update({}, effectMilliseconds);
+            if (!identity.first && !node.failedControls.count(id)) {
+                try {
+                    properties->Update({}, effectMilliseconds);
+                } catch (const FormatError& error) {
+                    if (!graph.RenderError) throw;
+                    node.failedControls.insert(id);
+                    graph.RenderError(error.what());
+                }
+            }
         }
         applySnapshots(node);
     }

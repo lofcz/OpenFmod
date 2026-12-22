@@ -11,6 +11,7 @@ class Graph {
 public:
     explicit Graph(std::uint32_t sampleRate, Mixer::Access access = Mixer::Access::Synchronized);
     ~Graph();
+    std::function<void(const char*)> RenderError;
     std::uint64_t AddBus(std::uint64_t parent, SpeakerMode layout = SpeakerMode::Stereo);
     void RemoveBus(std::uint64_t bus);
     void AddDependency(std::uint64_t source, std::uint64_t consumer);

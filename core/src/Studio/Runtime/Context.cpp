@@ -46,6 +46,15 @@ void RuntimeContext::StopAll(bool immediate) {
 }
 void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* profile) {
     if (rendering || (frames && !stereo) || frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid or recursive system render");
+    auto dispatch = [&](const auto& event, auto work) {
+        try {
+            work();
+        } catch (const FormatError& error) {
+            if (!EventError) throw;
+            event->Stop(true);
+            EventError(event->GetId(), error.what());
+        }
+    };
     rendering = true;
     try {
         std::chrono::steady_clock::duration busTime{};
@@ -57,8 +66,10 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             const auto endTick = after.GetTick();
             std::size_t prepared = Events.size();
             for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
-                event->state->Update();
-                event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
+                dispatch(event, [&] {
+                    event->state->Update();
+                    event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
+                });
             }
             std::size_t remaining = block;
             while (remaining) {
@@ -66,8 +77,10 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                     if (pass == 100) throw FormatError("Event commands contain an instantaneous start cycle");
                     for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
                         if (i > prepared + 1000) throw FormatError("Nested events contain an instantaneous start cycle");
-                        if (i >= prepared) event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
-                        event->state->Update();
+                        dispatch(event, [&] {
+                            if (i >= prepared) event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
+                            event->state->Update();
+                        });
                     }
                     prepared = Events.size();
                     if (Commands.empty()) break;
@@ -78,10 +91,12 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                 snapshots.clear();
                 auto count = remaining;
                 for (const auto& entry : Events) if (auto event = entry.lock(); event && event->IsPlaying()) {
-                    if (const auto next = event->state->NextBoundary()) {
-                        if (*next <= Clock.GetTick()) throw FormatError("Event scheduler did not consume a due boundary");
-                        count = std::min<std::uint64_t>(count, Clock.FramesUntil(*next));
-                    }
+                    dispatch(event, [&] {
+                        if (const auto next = event->state->NextBoundary()) {
+                            if (*next <= Clock.GetTick()) throw FormatError("Event scheduler did not consume a due boundary");
+                            count = std::min<std::uint64_t>(count, Clock.FramesUntil(*next));
+                        }
+                    });
                     if (event->state->Snapshot) {
                         const auto& layers = event->state->Snapshot->GetLayers();
                         snapshots.insert(snapshots.end(), layers.begin(), layers.end());
@@ -101,7 +116,8 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             retained.erase(std::remove_if(retained.begin(), retained.end(), [](const auto& event) { return !event->IsPlaying(); }), retained.end());
             Events.erase(std::remove_if(Events.begin(), Events.end(), [](const auto& event) { return event.expired(); }), Events.end());
         }
-        for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) event->state->Update();
+        for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
+            dispatch(event, [&] { event->state->Update(); });
         if (profile) profile->BusMicroseconds = std::chrono::duration_cast<std::chrono::microseconds>(busTime).count();
         snapshots.clear();
         rendering = false;

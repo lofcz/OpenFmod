@@ -26,6 +26,7 @@ struct Graph::Bus {
     std::vector<float> buffer;
     std::vector<Processor> before;
     std::vector<Processor> after;
+    std::set<const IAudioTransform*> bypassed;
 };
 Graph::Graph(std::uint32_t sampleRate, Mixer::Access access) : sampleRate(sampleRate), access(access) {
     order.push_back(buses.emplace(0, std::make_unique<Bus>(sampleRate, 0, nullptr, SpeakerMode::Stereo, access)).first->second.get());
@@ -201,7 +202,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
     for (auto& entry : buses) {
         auto& node = *entry.second;
         node.buffer.resize(frames * SpeakerChannels(node.layout));
-        node.hasSignal = node.mixer.render(node.buffer.data(), frames, false);
+        node.hasSignal = node.mixer.render(node.buffer.data(), frames, false, RenderError);
         if (!node.feedback.empty()) {
             if (!node.hasSignal) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
             const auto used = std::min(node.buffer.size(), node.feedback.size());
@@ -248,11 +249,18 @@ void Graph::Render(float* stereo, std::size_t frames) {
                     (*stereoProcessor)->Process(node.buffer.data(), frames);
                 } else {
                     const auto& transform = std::get<std::shared_ptr<IAudioTransform>>(processor);
-                    const auto outputLayout = transform->GetOutputLayout(layout);
-                    node.scratch.resize(frames * SpeakerChannels(outputLayout));
-                    transform->Process(node.buffer.data(), node.scratch.data(), frames, layout);
-                    node.buffer.swap(node.scratch);
-                    layout = outputLayout;
+                    if (node.bypassed.count(transform.get())) continue;
+                    try {
+                        const auto outputLayout = transform->GetOutputLayout(layout);
+                        node.scratch.resize(frames * SpeakerChannels(outputLayout));
+                        transform->Process(node.buffer.data(), node.scratch.data(), frames, layout);
+                        node.buffer.swap(node.scratch);
+                        layout = outputLayout;
+                    } catch (const FormatError& error) {
+                        if (!RenderError) throw;
+                        node.bypassed.insert(transform.get());
+                        RenderError(error.what());
+                    }
                 }
             }
         };

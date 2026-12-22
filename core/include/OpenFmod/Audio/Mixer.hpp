@@ -2,6 +2,7 @@
 #define OPENFMOD_AUDIO_MIXER_HPP
 #include "OpenFmod/Audio/Voice.hpp"
 #include <map>
+#include <functional>
 #include <mutex>
 namespace OpenFmod::Audio {
 class Mixer {
@@ -21,7 +22,8 @@ public:
     void Render(float* stereo, std::size_t frames);
 private:
     friend class Graph;
-    bool render(float* output, std::size_t frames, bool clearSilence = true);
+    bool render(float* output, std::size_t frames, bool clearSilence = true,
+                const std::function<void(const char*)>& onError = {});
     Voice& requireVoice(std::uint64_t voice);
     std::unique_lock<std::mutex> lockAccess() const;
     mutable std::optional<std::mutex> mutex;

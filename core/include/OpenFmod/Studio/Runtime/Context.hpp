@@ -33,6 +33,7 @@ public:
     ParameterScope Globals;
     PlaylistState Playlists;
     ProgrammerSoundFactory Programmer;
+    std::function<void(const Bank::Guid&, const char*)> EventError;
     TimelineClock Clock;
     std::uint32_t SampleRate;
     std::vector<std::function<void()>> Commands;
