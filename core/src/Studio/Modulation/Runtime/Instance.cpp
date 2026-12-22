@@ -21,12 +21,48 @@ ModulationInstance::State ModulationInstance::create(bool discrete, bool angular
         result.Start(random);
         return result;
     }
+    if (const auto* osc = std::get_if<Oscillator>(&model.Parameters)) {
+        if (osc->Sync) throw FormatError("Tempo-synced modulation unsupported");
+        auto state = *osc;
+        state.Seed = static_cast<std::uint32_t>(random * 16777215.f);
+        return state;
+    }
     return FollowerState(std::get<EnvelopeFollower>(model.Parameters));
 }
 ModulationValue ModulationInstance::Evaluate(double milliseconds) const {
     if (!std::isfinite(milliseconds) || milliseconds < 0) throw FormatError("Invalid modulation time");
     if (const auto* envelope = std::get_if<EnvelopeState>(&state)) return {envelope->Evaluate(milliseconds), true};
     if (const auto* random = std::get_if<RandomState>(&state)) return {random->GetValue(), false};
+    if (const auto* osc = std::get_if<Oscillator>(&state)) {
+        const auto cycles = milliseconds * osc->Rate / 1000. + osc->Phase / 360.;
+        const auto fraction = cycles - std::floor(cycles);
+        // Key noise to the cycle, so mixer block boundaries cannot change it.
+        const auto noise = [&](double cycle) {
+            std::uint32_t x = osc->Seed + static_cast<std::uint32_t>(static_cast<std::int64_t>(cycle));
+            x ^= x >> 16; x *= 0x7feb352dU;
+            x ^= x >> 15; x *= 0x846ca68bU;
+            x ^= x >> 16;
+            return x / 2147483647.5 - 1.;
+        };
+        double wave;
+        switch (osc->Waveform) {
+            case 0: wave = std::sin(6.283185307179586 * fraction); break;
+            case 1: wave = fraction < .5 ? 1 : -1; break;
+            case 2: wave = 1 - 4 * std::abs(fraction - .5); break;
+            case 3: wave = fraction * 2 - 1; break;
+            case 4: wave = 1 - fraction * 2; break;
+            case 5: wave = noise(std::floor(cycles)); break;
+            case 6: {
+                const double i = std::floor(cycles);
+                wave = noise(i) * (1 - fraction) + noise(i + 1) * fraction;
+                break;
+            }
+            default: throw FormatError("Invalid modulation waveform");
+        }
+        float delta = static_cast<float>((wave + osc->Direction / 100.) * osc->Depth * .5);
+        if (model.ValueMode == 1 && mapping) delta = mapping->Inverse(delta) - mapping->Inverse(0);
+        return {delta, false};
+    }
     const auto amount = std::get<EnvelopeFollower>(model.Parameters).Amount;
     float minimum = 0;
     float maximum = amount;

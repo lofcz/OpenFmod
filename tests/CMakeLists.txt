@@ -6,6 +6,7 @@ target_sources(OpenFmodChecks PRIVATE Studio/Playback/Timeline.cpp Studio/Playba
 target_sources(OpenFmodChecks PRIVATE Audio/Graph.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/PropertySet.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/Panner.cpp)
+target_sources(OpenFmodChecks PRIVATE Studio/Oscillator.cpp)
 set_target_properties(OpenFmodChecks PROPERTIES CXX_EXTENSIONS OFF)
 add_test(NAME OpenFmodChecks COMMAND OpenFmodChecks)
 

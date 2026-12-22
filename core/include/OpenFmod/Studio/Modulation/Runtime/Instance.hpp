@@ -15,7 +15,7 @@ public:
     void Release(double milliseconds);
     bool IsFinished(double milliseconds) const;
 private:
-    using State = std::variant<EnvelopeState, RandomState, FollowerState>;
+    using State = std::variant<EnvelopeState, RandomState, FollowerState, Oscillator>;
     State create(bool discrete, bool angular, float random) const;
     Modulation model;
     std::shared_ptr<const Mapping> mapping;

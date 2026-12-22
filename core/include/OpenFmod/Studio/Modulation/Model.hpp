@@ -25,12 +25,17 @@ struct EnvelopeFollower {
     float ReleaseMilliseconds{};
     bool RootMeanSquare{};
 };
+struct Oscillator {
+    std::uint32_t Waveform{}, Sync{};
+    float Rate{}, Depth{}, Phase{}, Direction{};
+    std::uint32_t Seed{};
+};
 struct Modulation {
     Bank::Guid Id{};
     Bank::Guid Owner{};
     std::uint32_t PropertyId{};
     std::uint32_t ValueMode{};
-    std::variant<Envelope, RandomModulation, EnvelopeFollower> Parameters;
+    std::variant<Envelope, RandomModulation, EnvelopeFollower, Oscillator> Parameters;
 };
 Modulation ReadModulation(std::string_view bytes);
 }

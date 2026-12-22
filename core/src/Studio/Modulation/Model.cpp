@@ -53,6 +53,20 @@ Modulation ReadModulation(std::string_view bytes) {
         case 0: result.Parameters = readEnvelope(reader); break;
         case 1: result.Parameters = RandomModulation{readFinite(reader)}; break;
         case 2: result.Parameters = readFollower(reader); break;
+        case 3: {
+            Oscillator value;
+            value.Waveform = static_cast<std::uint32_t>(reader.Unsigned(4));
+            value.Sync = static_cast<std::uint32_t>(reader.Unsigned(4));
+            value.Rate = readFinite(reader);
+            value.Depth = readFinite(reader);
+            value.Phase = readFinite(reader);
+            value.Direction = readFinite(reader);
+            if (value.Waveform > 6 || value.Sync > 1 || value.Rate < 0 ||
+                value.Depth < 0 || std::abs(value.Direction) > 100 || std::abs(value.Phase) > 180)
+                throw FormatError("Invalid oscillator modulation");
+            result.Parameters = value;
+            break;
+        }
         default: throw FormatError("Unsupported modulation type: " + std::to_string(type));
     }
     reader.Finish();

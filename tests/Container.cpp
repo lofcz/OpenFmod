@@ -28,7 +28,9 @@ void CheckEffectFollower();
 void CheckAudioGraph();
 void CheckPropertySet();
 void CheckPannerUpdates();
+void CheckOscillator();
 int main() {
+    CheckOscillator();
     CheckPannerUpdates();
     CheckPropertySet();
     CheckAudioGraph();

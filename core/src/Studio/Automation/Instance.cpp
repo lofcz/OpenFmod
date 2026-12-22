@@ -11,7 +11,9 @@ PropertyInstance::PropertyInstance(const Library& library, Property property, co
         const auto& model = library.Require<PropertyModel<Modulation>>(id);
         if (!model.Properties.empty()) throw FormatError("Modulator has animated properties");
         float sample = 0;
-        if (std::holds_alternative<RandomModulation>(model.Definition.Parameters)) {
+        const auto* osc = std::get_if<Oscillator>(&model.Definition.Parameters);
+        if (std::holds_alternative<RandomModulation>(model.Definition.Parameters) ||
+            (osc && osc->Waveform >= 5)) {
             if (!random) throw FormatError("Missing modulation random source");
             sample = random();
         }
