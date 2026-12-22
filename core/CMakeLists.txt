@@ -116,6 +116,9 @@ set_target_properties(OpenFmod PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDEN
 if(MSVC)
     target_compile_options(OpenFmod PRIVATE /W4 /permissive- /utf-8 $<$<CONFIG:Debug>:/O2> $<$<CONFIG:Debug>:/Ob2> $<$<CONFIG:Debug>:/Zo>)
 else()
+    # Compilers fuse multiplications and additions differently in vector and
+    # scalar loops. Without it a sample does not depend on the channel count.
+    target_compile_options(OpenFmod PRIVATE -ffp-contract=off)
     target_compile_options(OpenFmod PRIVATE -Wall -Wextra -Wpedantic -pedantic-errors $<$<CONFIG:Debug>:-O2>)
 endif()
 
