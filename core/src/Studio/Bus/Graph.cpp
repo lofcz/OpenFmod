@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Bus/Graph.hpp"
 #include "OpenFmod/Studio/Levels.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 namespace OpenFmod::Studio {

@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 namespace {
 std::string text(const OpenFmod::Bank::Guid& id) {
     std::ostringstream result;

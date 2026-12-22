@@ -1,4 +1,5 @@
 #include "OpenFmod/Audio/Reverb/Reverb.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
