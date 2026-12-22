@@ -22,7 +22,7 @@ void BusGraph::updateEffects(std::size_t frames) {
     for (auto& [identity, node] : nodes) {
         if (node.EffectProperties.empty()) continue;
         // Scoped effects may have been updated externally by the owning event.
-        bool changed = refresh || identity.first != 0;
+        bool changed = refresh;
         for (auto& [id, properties] : node.EffectProperties) {
             for (const auto& [propertyId, property] : node.EffectModels.at(id)->Properties) {
                 for (const auto& modulator : property.Modulators) {
@@ -40,6 +40,7 @@ void BusGraph::updateEffects(std::size_t frames) {
                     properties->ProcessMeter(propertyId, modulator, meter.Peak, meter.Energy, milliseconds);
                 }
             }
+            if (identity.first) changed |= properties->ConsumeChange();
             if (!identity.first && !node.failedControls.count(id)) {
                 try {
                     changed |= properties->UpdateChanged({}, effectMilliseconds);

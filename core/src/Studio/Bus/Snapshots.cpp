@@ -12,6 +12,9 @@ float BusGraph::snapshotProperty(const Bank::Guid& target, std::uint32_t id, flo
     return snapshots.Resolve(target, id, base, type, mapping);
 }
 void BusGraph::applySnapshots(Node& node) {
+    // Applying one bus must not invalidate every other bus. On failure
+    // leave the global retry flag set, including after a partial pass.
+    const bool refresh = effectsDirty;
     effectsDirty = true;
     const auto levels = baseLevels(*node.Model, node.AnimatedLevels);
     node.BaseGain = VolumeGain(levels.VolumeDecibels);
@@ -42,6 +45,7 @@ void BusGraph::applySnapshots(Node& node) {
         const auto value = snapshotProperty(id, 0, sidechain->GainDecibels, sidechain->Properties, AutomationType::Volume);
         node.Taps.at(id)->SetGain(VolumeGain(value));
     }
+    effectsDirty = refresh;
 }
 void BusGraph::SetSendLevel(const Bank::Guid& bus, const Bank::Guid& send, float decibels, std::uint64_t scope) {
     if (!std::isfinite(decibels)) throw FormatError("Invalid animated send level");

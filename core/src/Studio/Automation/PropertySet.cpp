@@ -3,16 +3,24 @@
 #include <cmath>
 namespace OpenFmod::Studio {
 PropertySet::PropertySet(const Library& library, std::map<std::uint32_t, float> base, const std::map<std::uint32_t, Property>& properties, const AutomationBindings& bindings, const std::function<float()>& random) {
+    entries.reserve(base.size());
+    automated.reserve(properties.size());
     for (const auto& [id, value] : base) {
         if (!std::isfinite(value)) throw FormatError("Nonfinite base property");
-        entries.emplace(id, Entry{value, value, {}});
+        entries.push_back({id, value, value, properties.size()});
     }
     for (const auto& [id, property] : properties) {
-        const auto found = entries.find(id);
-        if (id != property.Id || found == entries.end()) throw FormatError("Missing base value for automated property");
-        found->second.Instance.emplace(library, property, bindings, random);
+        const auto found = index(id);
+        if (id != property.Id || found == entries.size()) throw FormatError("Missing base value for automated property");
+        entries[found].Automation = automated.size();
+        automated.push_back({found, PropertyInstance(library, property, bindings, random)});
     }
-    automated = !properties.empty();
+}
+std::size_t PropertySet::index(std::uint32_t id) const {
+    if (id < entries.size() && entries[id].Id == id) return id;
+    const auto it = std::lower_bound(entries.begin(), entries.end(), id,
+        [](const Entry& entry, std::uint32_t key) { return entry.Id < key; });
+    return it != entries.end() && it->Id == id ? it - entries.begin() : entries.size();
 }
 void PropertySet::Update(const AutomationInput& input, double milliseconds) {
     UpdateChanged(input, milliseconds);
@@ -20,44 +28,44 @@ void PropertySet::Update(const AutomationInput& input, double milliseconds) {
 bool PropertySet::UpdateChanged(const AutomationInput& input, double milliseconds) {
     bool changed = baseChanged;
     if (baseChanged) {
-        for (auto& [id, entry] : entries) if (!entry.Instance) entry.Value = entry.Base;
+        for (auto& entry : entries) if (entry.Automation == automated.size()) entry.Value = entry.Base;
         baseChanged = false;
     }
-    if (!automated) return changed;
-    for (auto& [id, entry] : entries) if (entry.Instance) {
-        const auto result = entry.Instance->Evaluate(entry.Base, input, milliseconds);
+    for (auto& active : automated) {
+        auto& entry = entries[active.EntryIndex];
+        const auto result = active.Instance.Evaluate(entry.Base, input, milliseconds);
         if (!std::isfinite(result)) throw FormatError("Nonfinite automated property");
         changed |= entry.Value != result || std::signbit(entry.Value) != std::signbit(result);
         entry.Value = result;
     }
+    modified |= changed;
     return changed;
 }
 float PropertySet::Get(std::uint32_t id) const {
-    const auto found = entries.find(id);
-    if (found == entries.end()) throw FormatError("Unknown playback property");
-    return found->second.Value;
+    const auto found = index(id);
+    if (found == entries.size()) throw FormatError("Unknown playback property");
+    return entries[found].Value;
 }
 void PropertySet::SetBase(std::uint32_t id, float value) {
     if (!std::isfinite(value)) throw FormatError("Nonfinite base property");
-    const auto found = entries.find(id);
-    if (found == entries.end()) throw FormatError("Unknown playback property");
-    auto& entry = found->second;
-    baseChanged = baseChanged || (!entry.Instance && entry.Base != value);
+    const auto found = index(id);
+    if (found == entries.size()) throw FormatError("Unknown playback property");
+    auto& entry = entries[found];
+    baseChanged = baseChanged || (entry.Automation == automated.size() && entry.Base != value);
     entry.Base = value;
 }
 void PropertySet::Release(double milliseconds) {
-    if (automated) for (auto& [id, entry] : entries) if (entry.Instance) entry.Instance->Release(milliseconds);
+    for (auto& active : automated) active.Instance.Release(milliseconds);
 }
 bool PropertySet::IsFinished(double milliseconds) const {
-    return !automated || std::all_of(entries.begin(), entries.end(), [milliseconds](const auto& item) {
-        const auto& instance = item.second.Instance;
-        return !instance || instance->IsFinished(milliseconds);
+    return std::all_of(automated.begin(), automated.end(), [milliseconds](const auto& active) {
+        return active.Instance.IsFinished(milliseconds);
     });
 }
 PropertyInstance& PropertySet::requireInstance(std::uint32_t property) {
-    const auto found = entries.find(property);
-    if (found == entries.end() || !found->second.Instance) throw FormatError("Unknown automated property audio input");
-    return *found->second.Instance;
+    const auto found = index(property);
+    if (found == entries.size() || entries[found].Automation == automated.size()) throw FormatError("Unknown automated property audio input");
+    return automated[entries[found].Automation].Instance;
 }
 void PropertySet::ProcessAudio(std::uint32_t property, const Bank::Guid& modulator, const float* samples, std::size_t count, double milliseconds) {
     requireInstance(property).ProcessAudio(modulator, samples, count, milliseconds);
