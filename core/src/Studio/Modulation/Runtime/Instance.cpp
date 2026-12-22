@@ -23,7 +23,7 @@ ModulationInstance::State ModulationInstance::create(bool discrete, bool angular
     }
     if (const auto* osc = std::get_if<Oscillator>(&model.Parameters)) {
         if (osc->Sync) throw FormatError("Tempo-synced modulation unsupported");
-        auto state = *osc;
+        OscillatorState state{*osc, 0, 0};
         state.Seed = static_cast<std::uint32_t>(random * 16777215.f);
         return state;
     }
@@ -33,8 +33,8 @@ ModulationValue ModulationInstance::Evaluate(double milliseconds) const {
     if (!std::isfinite(milliseconds) || milliseconds < 0) throw FormatError("Invalid modulation time");
     if (const auto* envelope = std::get_if<EnvelopeState>(&state)) return {envelope->Evaluate(milliseconds), true};
     if (const auto* random = std::get_if<RandomState>(&state)) return {random->GetValue(), false};
-    if (const auto* osc = std::get_if<Oscillator>(&state)) {
-        const auto cycles = milliseconds * osc->Rate / 1000. + osc->Phase / 360.;
+    if (const auto* osc = std::get_if<OscillatorState>(&state)) {
+        const auto cycles = osc->Cycles + (milliseconds - osc->Since) * osc->Rate / 1000. + osc->Phase / 360.;
         const auto fraction = cycles - std::floor(cycles);
         // Key noise to the cycle, so mixer block boundaries cannot change it.
         const auto noise = [&](double cycle) {
@@ -71,6 +71,26 @@ ModulationValue ModulationInstance::Evaluate(double milliseconds) const {
         maximum = mapping ? mapping->Inverse(-amount) : -amount;
     }
     return {minimum + (maximum - minimum) * std::get<FollowerState>(state).GetLevel(), false};
+}
+std::map<std::uint32_t, float> ModulationInstance::GetProperties() const {
+    if (const auto* random = std::get_if<RandomModulation>(&model.Parameters)) return {{12, random->Amount}, {13, random->Amount}};
+    if (const auto* osc = std::get_if<Oscillator>(&model.Parameters)) return {{11, osc->Phase}, {12, osc->Depth}, {13, osc->Depth}, {27, osc->Rate}};
+    return {};
+}
+void ModulationInstance::SetProperty(std::uint32_t property, float value, double milliseconds) {
+    if (!std::isfinite(value) || !std::isfinite(milliseconds) || milliseconds < 0) throw FormatError("Invalid modulator property");
+    const bool amount = property == 12 || property == 13;
+    if (auto* random = std::get_if<RandomState>(&state); random && amount) random->SetAmount(value);
+    else if (auto* osc = std::get_if<OscillatorState>(&state); osc && amount) osc->Depth = value;
+    else if (osc && property == 11) osc->Phase = value;
+    else if (osc && property == 27) {
+        if (value < 0) throw FormatError("Invalid oscillator rate");
+        if (value == osc->Rate) return;
+        // Go on from the current position; a new rate must not jump.
+        osc->Cycles += (milliseconds - osc->Since) * osc->Rate / 1000.;
+        osc->Since = milliseconds;
+        osc->Rate = value;
+    } else throw FormatError("Modulator property cannot be automated");
 }
 void ModulationInstance::ProcessAudio(const float* samples, std::size_t count, double milliseconds) {
     auto* follower = std::get_if<FollowerState>(&state);

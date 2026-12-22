@@ -1,6 +1,8 @@
 #include "OpenFmod/Studio/Modulation/Runtime/Instance.hpp"
+#include "OpenFmod/Studio/Automation/PropertySet.hpp"
 #include "../Data/Writer.hpp"
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 namespace {
 using namespace OpenFmod::Studio;
@@ -17,15 +19,84 @@ std::string record(std::uint32_t waveform, std::uint32_t sync, float phase) {
     for (const float value : {2.f, 10.f, phase, 100.f}) AppendFloat(bytes, value);
     return bytes;
 }
-void require(bool ok) {
-    if (!ok) throw std::runtime_error("Incorrect oscillator modulation");
+void require(bool ok, int line = __builtin_LINE()) {
+    if (!ok) throw std::runtime_error("Incorrect oscillator modulation, line " + std::to_string(line));
 }
 ModulationInstance make(std::uint32_t waveform, float phase = 0, float random = .25f) {
     return {ReadModulation(record(waveform, 0, phase)), nullptr, false, false, random};
 }
 bool near(float left, float right) { return std::abs(left - right) < .0001f; }
+// A pitch with one modulator, whose own settings follow a parameter.
+class Animated {
+public:
+    Animated(const Modulation& modulation, std::uint32_t setting) {
+        const OpenFmod::Bank::Guid parameter{1}, curve{2}, controller{3}, layout{4}, modulator{5};
+        Project project{};
+        project.Id = {9};
+        auto& input = project.Parameters[parameter];
+        input.Id = parameter;
+        input.Maximum = 100;
+        project.Curves.emplace(curve, Curve(curve, parameter, {{0, 0, 0, Interpolation::Exponential}, {bits(100), 100, 0, Interpolation::Exponential}}));
+        project.Controllers[controller] = {controller, modulator, curve, setting};
+        auto& sheet = project.ParameterLayouts[layout];
+        sheet.ParameterId = parameter;
+        sheet.Controllers = {controller};
+        auto& model = project.Modulators[modulator];
+        model.Definition = modulation;
+        Property property{};
+        property.Id = setting;
+        property.Resolution = 5;
+        property.Curves = {controller};
+        model.Properties.emplace(setting, property);
+        library.Load(project);
+        Event event;
+        event.ParameterLayouts = {layout};
+        bindings.emplace(library, event);
+        Property pitch{};
+        pitch.Id = 1;
+        pitch.Modulators = {modulator};
+        properties.emplace(library, std::map<std::uint32_t, float>{{1, 0.f}}, std::map<std::uint32_t, Property>{{1, pitch}}, *bindings, [] { return 1.f; });
+    }
+    float Evaluate(float value, double milliseconds) {
+        AutomationInput input;
+        input.Parameters = [value](const auto&) { return value; };
+        properties->Update(input, milliseconds);
+        return properties->Get(1);
+    }
+private:
+    static std::uint32_t bits(float value) {
+        std::uint32_t result;
+        std::memcpy(&result, &value, sizeof(result));
+        return result;
+    }
+    Library library;
+    std::optional<AutomationBindings> bindings;
+    std::optional<PropertySet> properties;
+};
+void checkAnimated() {
+    Modulation random;
+    random.Parameters = RandomModulation{0};
+    // The sample stays; only its range follows the parameter.
+    Animated amount(random, 12);
+    require(near(amount.Evaluate(0, 0), 0) && near(amount.Evaluate(20, 0), 10) && near(amount.Evaluate(100, 5), 50));
+    Modulation saw;
+    saw.Parameters = Oscillator{3, 0, 1, 10, 0, 100, 0};
+    Animated depth(saw, 12);
+    require(near(depth.Evaluate(40, 500), 20));
+    Animated phase(saw, 11);
+    require(near(phase.Evaluate(90, 0), 2.5f));
+    // 1 Hz for 500 ms, then 2 Hz: the wave goes on from half a cycle.
+    Animated rate(saw, 27);
+    require(near(rate.Evaluate(1, 0), 0) && near(rate.Evaluate(2, 500), 5) && near(rate.Evaluate(2, 625), 7.5f));
+    for (const auto unsupported : {10u, 27u}) {
+        try { Animated invalid(random, unsupported); invalid.Evaluate(0, 0); }
+        catch (const OpenFmod::FormatError&) { continue; }
+        throw std::runtime_error("Unknown modulator setting accepted");
+    }
+}
 }
 void CheckOscillator() {
+    checkAnimated();
     const auto model = ReadModulation(record(2, 0, 90));
     const auto& oscillator = std::get<Oscillator>(model.Parameters);
     require(oscillator.Waveform == 2 && oscillator.Rate == 2 && oscillator.Depth == 10
