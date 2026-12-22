@@ -23,6 +23,7 @@ public:
     void SetSendLevel(const Bank::Guid& bus, const Bank::Guid& send, float decibels, std::uint64_t scope);
     void SetLevels(const Bank::Guid& bus, float decibels, float semitones, std::uint64_t scope);
     void SetPitch(const Bank::Guid& bus, float pitch, std::uint64_t scope = 0);
+    std::vector<std::shared_ptr<EffectProcessor>> GetPanners(std::uint64_t scope) const;
     Audio::Mixer& GetMixer(const Bank::Guid& bus, std::uint64_t scope = 0);
     void Render(float* stereo, std::size_t frames);
     std::optional<std::uint64_t> FramesUntilNextEnd() const;

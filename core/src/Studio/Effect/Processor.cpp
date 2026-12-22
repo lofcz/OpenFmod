@@ -21,9 +21,17 @@ EffectProcessor::EffectProcessor(const Effect& effect, std::uint32_t sampleRate)
     : parameters(effect.Parameters), unit(create(effect, sampleRate)), bypassed(effect.LegacyBypass) {
     if (effect.Type == 18) sidechainEnabled = CompressorSidechainEnabled(parameters);
 }
+void EffectProcessor::SetPannerBlend(float value) {
+    if (!std::holds_alternative<Audio::Panner>(unit)) throw FormatError("Effect is not a panner");
+    pannerBlend = value;
+    SetParameter(17, value);
+}
 void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames) {
     if (index >= parameters.size()) throw FormatError("Unknown effect parameter");
     if (value.index() != parameters[index].index()) throw FormatError("Incorrect effect parameter type");
+    // A channel can explicitly force a spatial event to 2D. Keep this
+    // override when a snapshot or automation refreshes the authored blend.
+    if (index == 17 && pannerBlend) value = *pannerBlend;
     if (value == parameters[index]) return;
     auto updated = parameters;
     updated[index] = std::move(value);
@@ -31,7 +39,13 @@ void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std
         using TProcessor = std::decay_t<decltype(processor)>;
         if constexpr (std::is_same_v<TProcessor, Audio::Compressor>) processor.Configure(CompressorConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, Audio::Reverb>) processor.Configure(ReverbConfiguration(updated));
-        else if constexpr (std::is_same_v<TProcessor, Audio::Panner>) processor.Configure(PannerConfiguration(updated), rampFrames);
+        else if constexpr (std::is_same_v<TProcessor, Audio::Panner>) {
+            const auto settings = PannerConfiguration(updated);
+            processor.Configure(settings, rampFrames);
+            const auto attenuation = Audio::DistanceAttenuation(settings.Attenuation, settings.Listeners[0].Distance,
+                settings.MinimumDistance, settings.MaximumDistance);
+            pannerGain = settings.Mode == 2 ? 1.f - settings.SpatialBlend * (1.f - attenuation) : 1.f;
+        }
         else if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq>) processor.Configure(ThreeBandConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, StandardEffect>) processor.Configure(updated, rampFrames);
         else processor.Configure(index / 4, EqualizerConfiguration(updated, index / 4), rampFrames);

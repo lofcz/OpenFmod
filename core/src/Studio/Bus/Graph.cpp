@@ -96,6 +96,18 @@ std::uint64_t BusGraph::Resolve(const Bank::Guid& bus, std::uint64_t scope) {
     connect();
     return result;
 }
+std::vector<std::shared_ptr<EffectProcessor>> BusGraph::GetPanners(std::uint64_t scope) const {
+    const auto& node = nodes.at({scope, scopes.at(scope).Master});
+    std::vector<std::shared_ptr<EffectProcessor>> result;
+    for (auto chain : {&node.Model->PreEffects, &node.Model->PostEffects}) {
+        for (const auto& effect : *chain) {
+            const auto model = node.EffectModels.find(effect.Id);
+            if (model != node.EffectModels.end() && model->second->Type == 27)
+                result.push_back(node.Effects.at(effect.Id));
+        }
+    }
+    return result;
+}
 Audio::Mixer& BusGraph::GetMixer(const Bank::Guid& bus, std::uint64_t scope) { return graph.GetMixer(Resolve(bus, scope)); }
 void BusGraph::SetVolume(const Bank::Guid& bus, float volume, std::uint64_t scope) {
     if (!std::isfinite(volume) || volume < 0) throw FormatError("Invalid bus volume");

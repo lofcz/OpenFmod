@@ -13,6 +13,8 @@ public:
     EffectProcessor(const Effect& effect, std::uint32_t sampleRate);
     void SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames = 0);
     void SetBypassed(bool value);
+    void SetPannerBlend(float value);
+    float PannerGain() const { return bypassed ? 1.f : pannerGain; }
     void SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap>> sources);
     void Process(float* stereo, std::size_t frames) override;
     Audio::SpeakerMode GetOutputLayout(Audio::SpeakerMode input) const override;
@@ -27,6 +29,8 @@ private:
     std::optional<Audio::MixMatrix> downmix;
     Audio::SpeakerMode downmixLayout{Audio::SpeakerMode::Stereo};
     bool bypassed{};
+    std::optional<float> pannerBlend;
+    float pannerGain{1};
     bool sidechainEnabled{};
     std::vector<std::shared_ptr<Audio::SignalTap>> sidechains;
     std::vector<float> mixedSidechain;
