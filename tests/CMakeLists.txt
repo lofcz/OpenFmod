@@ -9,6 +9,10 @@ target_sources(OpenFmodChecks PRIVATE Studio/Panner.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/Oscillator.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/StreamPool.cpp)
 set_target_properties(OpenFmodChecks PROPERTIES CXX_EXTENSIONS OFF)
+if(NOT MSVC)
+    # Checks repeat the mixer's formulas and compare exactly: round alike.
+    target_compile_options(OpenFmodChecks PRIVATE -ffp-contract=off)
+endif()
 add_test(NAME OpenFmodChecks COMMAND OpenFmodChecks)
 # Load and play a game's own banks: OpenFmodPlayBanks SECONDS[:PART/PARTS] BANK...
 add_executable(OpenFmodPlayBanks PlayBanks.cpp)
