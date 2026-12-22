@@ -12,6 +12,9 @@ public:
     void Start(const SoundStart& position);
     void Stop(bool immediate);
     float StealPriority(StealingMode mode) const;
+    float EntryPriority(StealingMode mode);
+    // The mix for the next start has been drawn to compare its level.
+    bool MixPrepared{};
     void SetPaused(bool value);
     void End(bool cutOff);
     void Prepare(std::uint32_t ticks);

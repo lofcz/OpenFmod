@@ -82,7 +82,8 @@ void EventState::Start(const SoundStart& position) {
         Snapshot = std::make_unique<SnapshotInstance>(Context->Resources, Model->Definition.Snapshot, *Bindings, [this] { return Context->Random(); });
         Snapshot->SetIntensity(Intensity);
     }
-    initializeMix();
+    if (!MixPrepared) initializeMix();
+    MixPrepared = false;
     State = PlaybackState::Playing;
     std::size_t index = 0;
     for (const auto& instrument : Model->Definition.Instruments) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);

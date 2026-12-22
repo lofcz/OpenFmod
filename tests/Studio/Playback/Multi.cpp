@@ -4,6 +4,7 @@
 #include "../../Data/Bank.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
 #include "OpenFmod/Studio/Runtime/Event.hpp"
+#include "OpenFmod/Studio/Runtime/State.hpp"
 #include "OpenFmod/Studio/Playback/Sound.hpp"
 #include "OpenFmod/Studio/Playback/PlaylistState.hpp"
 #include "../../Data/Writer.hpp"
@@ -201,6 +202,24 @@ void CheckMultiPlayback() {
         first->Start();
         second->Start();
         if (first->IsPlaying() != (policy != 2) || second->IsPlaying() != (policy != 0)) throw std::runtime_error("Event polyphony policy was not applied");
+    }
+    // A full event also refuses an instance that is quieter or further away
+    // than all that play. An equal one replaces the older.
+    for (const auto mode : {3u, 4u}) for (const auto change : {-1, 0, 1}) {
+        System limited(1000);
+        limited.LoadBank(bank(0, false, 1, mode));
+        auto first = limited.CreateInstance(Bank::Guid{4});
+        auto second = limited.CreateInstance(Bank::Guid{4});
+        const auto place = [&](EventInstance& instance, float rank) {
+            if (mode == 3) instance.SetMix(rank, 1);
+            else instance.GetDetails().Routing->ListenerDistance = 10 - rank;
+        };
+        place(*first, 2);
+        place(*second, 2.0f + change);
+        first->Start();
+        second->Start();
+        const bool accepted = change >= 0;
+        if (first->IsPlaying() == accepted || second->IsPlaying() != accepted) throw std::runtime_error("A full event ignored the rank of a new instance");
     }
     System cooling(1000);
     cooling.LoadBank(bank(0, false, 4, 2, 0.01f));
