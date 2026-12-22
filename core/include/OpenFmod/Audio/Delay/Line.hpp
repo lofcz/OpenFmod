@@ -29,6 +29,7 @@ public:
         }
         return *this;
     }
+    bool HasWritten() const { return written; }
     void Advance() {
         position = (position - 1) & (values.size() - 1);
         if (initialized < values.size()) {

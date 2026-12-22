@@ -1,5 +1,7 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
 #include "OpenFmod/Audio/Reverb/Reverb.hpp"
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Audio {
@@ -106,6 +108,13 @@ void Reverb::Process(float* stereo, std::size_t frames) { Process(stereo, frames
 void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     if (!channels || channels > 8 || (frames && !samples) || frames > std::numeric_limits<std::size_t>::max() / channels) {
         throw FormatError("Invalid reverb buffer");
+    }
+    // Until the first predelay write since construction or reset, all delay
+    // taps and filters are zero. Never skip a tail once processing has begun.
+    const auto silent = [](float x) { return std::bit_cast<std::uint32_t>(x) == 0; };
+    if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) {
+        previous = parameters;
+        return;
     }
     for (std::size_t frame = 0; frame < frames; ++frame) {
         float input = 0;
