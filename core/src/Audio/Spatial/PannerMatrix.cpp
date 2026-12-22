@@ -23,6 +23,18 @@ void validate(const PannerSettings& settings) {
         if (listener.Weight < 0 || listener.Distance < 0 || listener.HorizontalDistance < 0) throw FormatError("Invalid listener parameters");
     }
 }
+// A fully spatial single listener with no gain contributes neither a
+// mono nor a stereo projection. Still validate the authored extent.
+// Leave independent LFE upmix, speaker layout and matrix ramps intact.
+bool silentProjection(const PannerSettings& settings, std::size_t channels) {
+    if (settings.SpatialBlend != 1 || settings.Listeners.size() != 1
+        || (channels >= 6 && settings.LowFrequencyUpmix)) return false;
+    const auto& listener = settings.Listeners.front();
+    if (std::abs(listener.Direction) > 180 || std::abs(listener.Rotation) > 180) return false;
+    if (DistanceAttenuation(settings.Attenuation, listener.Distance, settings.MinimumDistance, settings.MaximumDistance) != 0) return false;
+    AngularExtent(settings.ExtentControl, listener.HorizontalDistance, settings.MinimumDistance, settings.SoundSize, settings.MinimumExtent);
+    return true;
+}
 bool enabled(const PannerSettings& settings, std::size_t channel) {
     // The mask uses physical channels. Compact layouts omit the centre
     // and/or LFE slots in their projection matrices.
@@ -47,6 +59,7 @@ std::array<float, 4> PannerMatrix(const PannerSettings& settings) {
     }
     const Speakers speakers(settings.Layout);
     const auto channels = speakers.GetChannels();
+    if (silentProjection(settings, channels)) return {};
     std::vector<float> matrix(channels * 2);
     if (settings.SpatialBlend < 1) {
         std::vector<float> flat;
@@ -104,6 +117,7 @@ std::array<float, 2> MonoPannerMatrix(const PannerSettings& settings) {
     }
     const Speakers speakers(settings.Layout);
     const auto channels = speakers.GetChannels();
+    if (silentProjection(settings, channels)) return {};
     std::vector<float> matrix(channels);
     if (settings.SpatialBlend < 1) add(matrix, speakers.Project(settings.Direction, settings.Extent), 1 - settings.SpatialBlend);
     if (settings.SpatialBlend > 0) {

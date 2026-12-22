@@ -5,6 +5,7 @@ target_sources(OpenFmodChecks PRIVATE Studio/Playback/Command.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/Playback/Timeline.cpp Studio/Playback/Transport.cpp Studio/Playback/Schedule.cpp)
 target_sources(OpenFmodChecks PRIVATE Audio/Graph.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/PropertySet.cpp)
+target_sources(OpenFmodChecks PRIVATE Studio/Panner.cpp)
 set_target_properties(OpenFmodChecks PROPERTIES CXX_EXTENSIONS OFF)
 add_test(NAME OpenFmodChecks COMMAND OpenFmodChecks)
 

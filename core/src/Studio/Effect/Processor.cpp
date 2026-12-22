@@ -33,9 +33,8 @@ void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std
     // override when a snapshot or automation refreshes the authored blend.
     if (index == 17 && pannerBlend) value = *pannerBlend;
     if (value == parameters[index]) return;
-    auto updated = parameters;
-    updated[index] = std::move(value);
-    std::visit([&](auto& processor) {
+    const auto& updated = parameters;
+    auto configure = [&](auto& processor) {
         using TProcessor = std::decay_t<decltype(processor)>;
         if constexpr (std::is_same_v<TProcessor, Audio::Compressor>) processor.Configure(CompressorConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, Audio::Reverb>) processor.Configure(ReverbConfiguration(updated));
@@ -49,9 +48,17 @@ void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std
         else if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq>) processor.Configure(ThreeBandConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, StandardEffect>) processor.Configure(updated, rampFrames);
         else processor.Configure(index / 4, EqualizerConfiguration(updated, index / 4), rampFrames);
-    }, unit);
-    if (std::holds_alternative<Audio::Compressor>(unit)) sidechainEnabled = CompressorSidechainEnabled(updated);
-    parameters = std::move(updated);
+    };
+    // Swap only the edited slot into this processor's private state.
+    // Keep the previous value for rollback if configuration fails.
+    parameters[index].swap(value);
+    try {
+        std::visit(configure, unit);
+        if (std::holds_alternative<Audio::Compressor>(unit)) sidechainEnabled = CompressorSidechainEnabled(updated);
+    } catch (...) {
+        parameters[index].swap(value);
+        throw;
+    }
 }
 void EffectProcessor::SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap>> sources) {
     if (!std::holds_alternative<Audio::Compressor>(unit)) throw FormatError("Effect does not accept a sidechain");

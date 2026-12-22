@@ -10,12 +10,16 @@ std::vector<Audio::SpatialListener> readListeners(const std::string& bytes) {
     const auto count = reader.Unsigned(4);
     if (!count || count > 8) throw FormatError("Invalid listener count");
     std::array<Audio::SpatialListener, 8> listeners;
-    for (auto& listener : listeners) {
+    for (std::size_t i = 0; i < listeners.size(); ++i) {
         std::array<float, 12> attributes;
         for (auto& value : attributes) {
             value = reader.Float();
             if (!std::isfinite(value)) throw FormatError("Invalid spatial attribute");
         }
+        // Serialized records include all eight slots. Validate padding but
+        // only project active listeners into speaker coordinates.
+        if (i >= count) continue;
+        auto& listener = listeners[i];
         const auto x = attributes[0];
         const auto y = attributes[1];
         const auto z = attributes[2];
@@ -47,7 +51,9 @@ Audio::PannerSettings PannerConfiguration(const std::vector<EffectParameter>& va
     result.Separation = parameters.Get<float>(7);
     result.Axis = parameters.Get<float>(8);
     result.EnabledSpeakers = static_cast<std::uint32_t>(parameters.Get<std::int32_t>(9));
-    result.Listeners = readListeners(parameters.Get<std::string>(10));
+    const auto* attributes = std::get_if<std::string>(&values[10]);
+    if (!attributes) throw FormatError("Incorrect effect parameter type at index 10");
+    result.Listeners = readListeners(*attributes);
     result.Attenuation = static_cast<Audio::Rolloff>(parameters.Get<std::int32_t>(11));
     result.MinimumDistance = parameters.Get<float>(12);
     result.MaximumDistance = parameters.Get<float>(13);
