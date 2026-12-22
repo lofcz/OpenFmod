@@ -9,6 +9,7 @@ struct AutomationInput {
     AutomationBlend Blend;
     std::function<AutomationBlend(const Bank::Guid&)> ControllerBlends;
     bool Stopping{};
+    float Tempo{120}; // Beats per minute at Tick.
 };
 class PropertyAutomation {
 public:

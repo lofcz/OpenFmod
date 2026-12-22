@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Modulation/Runtime/Instance.hpp"
 #include "OpenFmod/Studio/Automation/PropertySet.hpp"
+#include "OpenFmod/Studio/Timeline/Timing/TempoGrid.hpp"
 #include "../Data/Writer.hpp"
 #include <cmath>
 #include <cstring>
@@ -96,6 +97,26 @@ void checkAnimated() {
     }
 }
 }
+// FMOD 2.01.05 gave these phases and rates.
+void checkTempo() {
+    const auto start = [](float tempo, std::uint32_t position) {
+        ModulationInstance result(ReadModulation(record(3, 1, 0)), nullptr, false, false, 0);
+        result.SetTempo(tempo, position * 48, 0);
+        return result;
+    };
+    // Two beats per cycle: 1000 ms at 120. The saw rises from 0 to 10.
+    require(near(start(120, 0).Evaluate(250).Value, 2.5f) && near(start(120, 700).Evaluate(0).Value, 7));
+    require(near(start(130, 0).Evaluate(300).Value, 3.25f) && near(start(0, 700).Evaluate(500).Value, 0));
+    auto synced = start(240, 1550);
+    require(near(synced.Evaluate(0).Value, 1));
+    // The phase goes on through a new tempo, wherever the timeline is.
+    synced.SetTempo(120, 200 * 48, 100);
+    require(near(synced.Evaluate(100).Value, 3) && near(synced.Evaluate(350).Value, 5.5f));
+    synced.SetProperty(27, 4, 350);
+    require(near(synced.Evaluate(550).Value, 6.5f));
+    const std::vector<TempoMarker> markers{{{}, 4, 4, 100, 90}, {{}, 6, 8, 200, 240}};
+    require(TempoAt({}, 5) == 120 && TempoAt(markers, 99) == 120 && TempoAt(markers, 100) == 90 && TempoAt(markers, 200) == 240);
+}
 void CheckOscillator() {
     checkAnimated();
     const auto model = ReadModulation(record(2, 0, 90));
@@ -132,7 +153,5 @@ void CheckOscillator() {
         catch (const OpenFmod::FormatError&) { continue; }
         throw std::runtime_error("Invalid oscillator accepted");
     }
-    try { ModulationInstance synced(ReadModulation(record(0, 1, 0)), nullptr, false, false, 0); }
-    catch (const OpenFmod::FormatError&) { return; }
-    throw std::runtime_error("Unsupported tempo sync accepted");
+    checkTempo();
 }

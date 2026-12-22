@@ -44,7 +44,8 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
 }
 AutomationInput EventState::Input() const {
     return {Position, [this](const auto& id) { return Parameters.GetValue(id); }, {},
-        [this](const auto& id) { return controllerBlend(id, automationCursor); }, ending};
+        [this](const auto& id) { return controllerBlend(id, automationCursor); }, ending,
+        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f};
 }
 void EventState::Start(const SoundStart& position) {
     if (!Available) throw FormatError("Event bank has been unloaded");
@@ -103,9 +104,9 @@ void EventState::Stop(bool immediate) {
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     const auto tick = clockTick();
     Instruments->Stop(immediate, localTick());
-    if (!immediate) for (auto& effect : EffectProperties) effect->Release(static_cast<double>(tick - started) / 48);
-    if (!immediate && EventProperties) EventProperties->Release(static_cast<double>(tick - started) / 48);
-    if (!immediate) for (auto& entry : mix) entry.second->Release(static_cast<double>(tick - started) / 48);
+    if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
+    if (!immediate && EventProperties) EventProperties->Release(mixMilliseconds());
+    if (!immediate) for (auto& entry : mix) entry.second->Release(mixMilliseconds());
     if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
     actions.clear();
     State = immediate ? PlaybackState::Stopped : PlaybackState::Stopping;

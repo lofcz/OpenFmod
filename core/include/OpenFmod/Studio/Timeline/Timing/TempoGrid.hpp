@@ -3,6 +3,8 @@
 #include "OpenFmod/Studio/Timeline/Model.hpp"
 namespace OpenFmod::Studio {
 enum class QuantizationMode : std::uint32_t { None, Bars, EighthNotes };
+// The tempo at a position. It is 120 before the first marker.
+float TempoAt(const std::vector<TempoMarker>& markers, std::uint32_t position);
 class TempoGrid {
 public:
     explicit TempoGrid(std::vector<TempoMarker> markers);

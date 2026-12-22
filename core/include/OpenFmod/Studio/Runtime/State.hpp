@@ -73,6 +73,9 @@ private:
     std::map<Bank::Guid, float> controllerOverrides;
     AutomationBlend controllerBlend(const Bank::Guid& controller, const CursorFrame& cursor) const;
     void initializeMix();
+    // Envelopes and oscillators of the event run with its timeline, so its
+    // pitch speeds them up.
+    double mixMilliseconds() const { return (elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
     void updateMix(const AutomationInput& input, double milliseconds);
     bool mixFinished(double milliseconds) const;
     std::map<std::pair<Bank::Guid, Bank::Guid>, std::unique_ptr<PropertySet>> mix;

@@ -2,6 +2,11 @@
 #include <algorithm>
 #include <cmath>
 namespace OpenFmod::Studio {
+float TempoAt(const std::vector<TempoMarker>& markers, std::uint32_t position) {
+    const auto next = std::upper_bound(markers.begin(), markers.end(), position,
+        [](std::uint32_t time, const TempoMarker& marker) { return time < marker.Position; });
+    return next == markers.begin() ? 120.f : (next - 1)->BeatsPerMinute;
+}
 TempoGrid::TempoGrid(std::vector<TempoMarker> markers) : markers(std::move(markers)) {
     std::uint32_t previous = 0;
     for (const auto& marker : this->markers) {

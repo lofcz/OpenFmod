@@ -35,7 +35,7 @@ void EventState::Update() {
     elapsed += delta * timelineRate;
     updated = clock;
     const auto now = localTick();
-    // Seek speeds and mixer envelopes still use elapsed unpaused real time.
+    // Seek speeds and snapshots still use elapsed unpaused real time.
     Parameters.Advance(static_cast<double>(delta) / 48000);
     const auto milliseconds = static_cast<double>(clock - started) / 48;
     if (now >= plannedUntil) Position = plannedPosition;
@@ -49,7 +49,7 @@ void EventState::Update() {
     }
     updateCursors(now);
     const auto input = Input();
-    updateMix(input, milliseconds);
+    updateMix(input, mixMilliseconds());
     auto audioPlaying = Instruments->Update(input, now);
     while (!actions.empty() && actions.front().Tick <= now) {
         const auto action = actions.front().Value;
@@ -63,7 +63,7 @@ void EventState::Update() {
     const bool audioFinished = !audioPlaying;
     const bool mayFinish = (Model->Definition.Flags & 2) == 0 || ending;
     if (State != PlaybackState::Stopping && mayFinish && audioFinished && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
-    if (State == PlaybackState::Stopping && audioFinished && mixFinished(milliseconds) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
+    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (pausedAt || State == PlaybackState::Stopped) return {};

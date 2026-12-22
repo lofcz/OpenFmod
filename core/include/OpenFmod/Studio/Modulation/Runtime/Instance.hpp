@@ -6,6 +6,7 @@
 #include "OpenFmod/Studio/Automation/Resolver.hpp"
 #include <map>
 #include <memory>
+#include <optional>
 namespace OpenFmod::Studio {
 class ModulationInstance {
 public:
@@ -16,6 +17,10 @@ public:
     // rate in hertz.
     std::map<std::uint32_t, float> GetProperties() const;
     void SetProperty(std::uint32_t property, float value, double milliseconds);
+    // A synchronized oscillator counts its rate in beats per cycle. It starts
+    // where it would be had this tempo applied from the timeline's beginning;
+    // later changes of tempo and jumps on the timeline do not move its phase.
+    void SetTempo(float beatsPerMinute, std::uint32_t tick, double milliseconds);
     void ProcessAudio(const float* samples, std::size_t count, double milliseconds);
     void ProcessMeter(float peak, float energy, double milliseconds);
     void Release(double milliseconds);
@@ -25,6 +30,12 @@ private:
         // Cycles completed when the rate last changed, and that time.
         double Cycles{};
         double Since{};
+        std::optional<float> Tempo{};
+        double Hertz() const { return !Sync ? Rate : Rate > 0 ? Tempo.value_or(0.f) / 60. / Rate : 0.; }
+        void Settle(double milliseconds) {
+            Cycles += (milliseconds - Since) * Hertz() / 1000.;
+            Since = milliseconds;
+        }
     };
     using State = std::variant<EnvelopeState, RandomState, FollowerState, OscillatorState>;
     State create(bool discrete, bool angular, float random) const;

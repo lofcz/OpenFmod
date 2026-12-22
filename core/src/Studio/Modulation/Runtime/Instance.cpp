@@ -22,8 +22,7 @@ ModulationInstance::State ModulationInstance::create(bool discrete, bool angular
         return result;
     }
     if (const auto* osc = std::get_if<Oscillator>(&model.Parameters)) {
-        if (osc->Sync) throw FormatError("Tempo-synced modulation unsupported");
-        OscillatorState state{*osc, 0, 0};
+        OscillatorState state{*osc};
         state.Seed = static_cast<std::uint32_t>(random * 16777215.f);
         return state;
     }
@@ -34,7 +33,7 @@ ModulationValue ModulationInstance::Evaluate(double milliseconds) const {
     if (const auto* envelope = std::get_if<EnvelopeState>(&state)) return {envelope->Evaluate(milliseconds), true};
     if (const auto* random = std::get_if<RandomState>(&state)) return {random->GetValue(), false};
     if (const auto* osc = std::get_if<OscillatorState>(&state)) {
-        const auto cycles = osc->Cycles + (milliseconds - osc->Since) * osc->Rate / 1000. + osc->Phase / 360.;
+        const auto cycles = osc->Cycles + (milliseconds - osc->Since) * osc->Hertz() / 1000. + osc->Phase / 360.;
         const auto fraction = cycles - std::floor(cycles);
         // Key noise to the cycle, so mixer block boundaries cannot change it.
         const auto noise = [&](double cycle) {
@@ -87,10 +86,18 @@ void ModulationInstance::SetProperty(std::uint32_t property, float value, double
         if (value < 0) throw FormatError("Invalid oscillator rate");
         if (value == osc->Rate) return;
         // Go on from the current position; a new rate must not jump.
-        osc->Cycles += (milliseconds - osc->Since) * osc->Rate / 1000.;
-        osc->Since = milliseconds;
+        osc->Settle(milliseconds);
         osc->Rate = value;
     } else throw FormatError("Modulator property cannot be automated");
+}
+void ModulationInstance::SetTempo(float beatsPerMinute, std::uint32_t tick, double milliseconds) {
+    auto* osc = std::get_if<OscillatorState>(&state);
+    if (!osc || !osc->Sync || osc->Tempo == beatsPerMinute) return;
+    if (!std::isfinite(beatsPerMinute) || beatsPerMinute < 0) throw FormatError("Invalid modulation tempo");
+    const bool starting = !osc->Tempo;
+    if (!starting) osc->Settle(milliseconds);
+    osc->Tempo = beatsPerMinute;
+    if (starting) osc->Cycles = tick / 48000. * osc->Hertz();
 }
 void ModulationInstance::ProcessAudio(const float* samples, std::size_t count, double milliseconds) {
     auto* follower = std::get_if<FollowerState>(&state);

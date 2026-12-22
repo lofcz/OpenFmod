@@ -36,6 +36,7 @@ float PropertyInstance::Evaluate(float base, const AutomationInput& input, doubl
             modulator.Properties->Update(input, milliseconds);
             for (const auto property : modulator.Automated) modulator.Instance.SetProperty(property, modulator.Properties->Get(property), milliseconds);
         }
+        modulator.Instance.SetTempo(input.Tempo, input.Tick, milliseconds);
         values.push_back(modulator.Instance.Evaluate(milliseconds));
     }
     return automation.Evaluate(base, input, values);
