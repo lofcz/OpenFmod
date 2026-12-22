@@ -20,7 +20,7 @@ private:
     };
     std::shared_ptr<IPcmCache> cache;
     const Library& library;
-    std::shared_ptr<Sound::Vorbis::SetupRegistry> registry;
+    std::shared_ptr<class VorbisStreams> streams;
     std::map<Bank::Guid, Decoded> decoded;
     std::shared_ptr<const Audio::PcmData> prepareDecoded(const Bank::Guid& wave, std::shared_ptr<const Sound::Sample> sample);
 };

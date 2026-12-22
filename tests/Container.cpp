@@ -29,7 +29,9 @@ void CheckAudioGraph();
 void CheckPropertySet();
 void CheckPannerUpdates();
 void CheckOscillator();
+void CheckStreamPool();
 int main() {
+    CheckStreamPool();
     CheckOscillator();
     CheckPannerUpdates();
     CheckPropertySet();

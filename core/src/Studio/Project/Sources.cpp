@@ -1,9 +1,9 @@
 #include "OpenFmod/Studio/Project/Sources.hpp"
-#include "OpenFmod/Audio/VorbisSource.hpp"
+#include "OpenFmod/Studio/Project/StreamPool.hpp"
 namespace OpenFmod::Studio {
 SourceLibrary::SourceLibrary(const Library& library)
-    : library(library), registry(std::make_shared<Sound::Vorbis::SetupRegistry>()) {}
-void SourceLibrary::SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache) { registry->SetCache(std::move(cache)); }
+    : library(library), streams(std::make_shared<VorbisStreams>()) {}
+void SourceLibrary::SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache) { streams->setup->SetCache(std::move(cache)); }
 void SourceLibrary::SetPcmCache(std::shared_ptr<IPcmCache> cache) {
     if (!decoded.empty()) throw FormatError("Cannot change PCM cache after decoding");
     this->cache = std::move(cache);
@@ -21,7 +21,7 @@ std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::
         if (!data) {
             auto fresh = std::make_shared<Audio::PcmData>();
             fresh->Layout = format;
-            fresh->Samples = Sound::Vorbis::Decode(*sample, *registry);
+            fresh->Samples = Sound::Vorbis::Decode(*sample, *streams->setup);
             if (cache) cache->Write(wave, *fresh);
             data = std::move(fresh);
         }
@@ -47,7 +47,7 @@ void SourceLibrary::Prepare(const Bank::Guid& wave, bool decodeCompressed) {
         case Bank::LoadingMode::Compressed:
         case Bank::LoadingMode::Streaming:
             if (!sample->VorbisSetup) throw FormatError("Missing Vorbis setup checksum");
-            registry->Prepare(sample->Rate, sample->Channels, *sample->VorbisSetup);
+            streams->setup->Prepare(sample->Rate, sample->Channels, *sample->VorbisSetup);
             return;
     }
     throw FormatError("Invalid sound loading mode");
@@ -61,7 +61,7 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     switch (mode) {
         case Bank::LoadingMode::Compressed:
         case Bank::LoadingMode::Streaming:
-            return std::make_unique<Audio::VorbisSource>(std::move(sample), registry);
+            return streams->Create(std::move(sample));
         case Bank::LoadingMode::Decoded: {
             return std::make_unique<Audio::PcmSource>(prepareDecoded(wave, std::move(sample)));
         }
