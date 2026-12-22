@@ -14,6 +14,7 @@ struct EventRouting {
     BusGraph& Graph;
     std::shared_ptr<EventRouting> Parent;
     std::uint64_t Scope{};
+    float ListenerDistance{};
 };
 class RuntimeContext : public std::enable_shared_from_this<RuntimeContext> {
 public:

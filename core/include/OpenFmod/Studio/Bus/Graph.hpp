@@ -11,6 +11,7 @@ class BusGraph {
 public:
     BusGraph(const Library& library, std::uint32_t sampleRate, Audio::Mixer::Access access = Audio::Mixer::Access::Synchronized);
     void Refresh();
+    float Audibility(std::uint64_t scope) const;
     bool OwnsOutput(const Bank::Guid& bank) const;
     void ClearOutput();
     void SetRenderErrorHandler(std::function<void(const char*)> fn) { graph.RenderError = std::move(fn); }

@@ -3,6 +3,20 @@
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
+// Smaller values are stolen first. Distance is independent of gain and
+// remains meaningful outside the authored attenuation range.
+float EventState::StealPriority(StealingMode mode) const {
+    if (mode == StealingMode::Quietest) {
+        if (pausedAt) return 0;
+        return Routing ? Context->Buses.Audibility(Routing->Scope) : Gain;
+    }
+    if (mode == StealingMode::Furthest && Routing) {
+        auto* source = Routing.get();
+        while (source->Parent) source = source->Parent.get();
+        return -source->ListenerDistance;
+    }
+    return 0;
+}
 bool RuntimeContext::Admit(EventInstance& event) {
     auto& state = *event.state;
     if (!state.Available) throw FormatError("Event bank has been unloaded");
@@ -17,15 +31,23 @@ bool RuntimeContext::Admit(EventInstance& event) {
         const auto matches = [&](const auto& instance) { return instance && instance->IsPlaying() && instance->GetId() == model.Id; };
         std::size_t activeCount = 0;
         for (const auto& entry : Events) if (matches(entry.lock())) ++activeCount;
-        if (activeCount >= model.MaximumInstances) {
+        while (activeCount >= model.MaximumInstances) {
             if (model.Stealing == StealingMode::Reject) return false;
-            if (model.Stealing != StealingMode::Oldest) throw FormatError("Event stealing requires evaluated spatial audibility");
-            std::vector<std::shared_ptr<EventInstance>> active;
-            active.reserve(activeCount);
-            for (const auto& entry : Events) if (auto instance = entry.lock(); matches(instance)) active.push_back(std::move(instance));
-            std::sort(active.begin(), active.end(), [](const auto& first, const auto& second) { return first->state->LaunchOrder < second->state->LaunchOrder; });
-            const auto count = active.size() >= model.MaximumInstances ? active.size() - model.MaximumInstances + 1 : 0;
-            for (std::size_t index = 0; index < count; ++index) active[index]->Stop(true);
+            // Evaluate only at capacity. Resolve equal scores (and the
+            // Oldest mode) by launch order, without sorting live voices.
+            std::shared_ptr<EventInstance> victim;
+            float lowest{};
+            for (const auto& entry : Events) if (auto candidate = entry.lock(); matches(candidate)) {
+                const auto score = candidate->state->StealPriority(model.Stealing);
+                if (!victim || score < lowest ||
+                    (score == lowest && candidate->state->LaunchOrder < victim->state->LaunchOrder)) {
+                    victim = std::move(candidate);
+                    lowest = score;
+                }
+            }
+            if (!victim) break;
+            victim->Stop(true);
+            --activeCount;
         }
     }
     if (launchSequence == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Event launch sequence overflow");

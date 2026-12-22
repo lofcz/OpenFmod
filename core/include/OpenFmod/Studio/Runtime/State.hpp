@@ -11,6 +11,7 @@ public:
     EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile);
     void Start(const SoundStart& position);
     void Stop(bool immediate);
+    float StealPriority(StealingMode mode) const;
     void SetPaused(bool value);
     void End(bool cutOff);
     void Prepare(std::uint32_t ticks);

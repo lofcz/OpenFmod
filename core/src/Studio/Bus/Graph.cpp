@@ -96,6 +96,19 @@ std::uint64_t BusGraph::Resolve(const Bank::Guid& bus, std::uint64_t scope) {
     connect();
     return result;
 }
+float BusGraph::Audibility(std::uint64_t scope) const {
+    // The event faders include automation and user gain. Nested events
+    // also pass through their parent's fader and spatial effects.
+    float gain = 1.f;
+    while (scope) {
+        const auto& route = scopes.at(scope);
+        const auto& node = nodes.at({scope, route.Master});
+        gain *= node.BaseGain * node.UserGain;
+        for (const auto& effect : node.Effects) gain *= effect.second->PannerGain();
+        scope = route.Parent;
+    }
+    return gain;
+}
 std::vector<std::shared_ptr<EffectProcessor>> BusGraph::GetPanners(std::uint64_t scope) const {
     const auto& node = nodes.at({scope, scopes.at(scope).Master});
     std::vector<std::shared_ptr<EffectProcessor>> result;
