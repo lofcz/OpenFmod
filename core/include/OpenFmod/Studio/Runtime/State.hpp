@@ -50,7 +50,10 @@ public:
 private:
     std::optional<std::uint64_t> pausedAt;
     std::uint64_t pausedTicks{};
-    std::uint64_t localTick() const { return Context->Clock.GetTick() - pausedTicks; }
+    std::uint64_t clockTick() const { return Context->Clock.GetTick() - pausedTicks; }
+    double timelineRate{1};
+    double elapsed{};
+    std::uint64_t localTick() const { return started + static_cast<std::uint64_t>(elapsed); }
     struct CursorFrame {
         std::uint32_t Position{};
         TimelineRole Role{};

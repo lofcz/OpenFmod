@@ -1,7 +1,16 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
+#include <cmath>
+#include <limits>
 namespace OpenFmod::Studio {
 void EventState::Prepare(std::uint32_t ticks) {
     if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped || State == PlaybackState::Stopping) return;
+    // The master mixer's pitch includes both the event and its bus ancestors.
+    // Carry fractional ticks across render blocks and changes of speed.
+    if (Routing) timelineRate = Context->Buses.GetMixer(Model->Definition.MasterBus, Routing->Scope).GetPitch();
+    const auto scaled = std::floor(elapsed + ticks * timelineRate) - std::floor(elapsed);
+    if (scaled > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline advance overflow");
+    ticks = static_cast<std::uint32_t>(scaled);
+    if (!ticks) return;
     const auto begin = localTick();
     spans.clear();
     auto tick = begin;
@@ -16,9 +25,14 @@ void EventState::Prepare(std::uint32_t ticks) {
 }
 void EventState::Update() {
     if (pausedAt || State == PlaybackState::Stopped) return;
+    const auto clock = clockTick();
+    const auto delta = clock - updated;
+    elapsed += delta * timelineRate;
+    updated = clock;
     const auto now = localTick();
-    Parameters.Advance(static_cast<double>(now - updated) / 48000);
-    updated = now;
+    // Seek speeds and mixer envelopes still use elapsed unpaused real time.
+    Parameters.Advance(static_cast<double>(delta) / 48000);
+    const auto milliseconds = static_cast<double>(clock - started) / 48;
     if (now >= plannedUntil) Position = plannedPosition;
     else for (const auto& span : spans) if (span.Tick <= now && now < span.Tick + span.Value.Duration) {
         const TimelineCursor* cursor = &span.Value.Cursors[0];
@@ -30,7 +44,7 @@ void EventState::Update() {
     }
     updateCursors(now);
     const auto input = Input();
-    updateMix(input, static_cast<double>(now - started) / 48);
+    updateMix(input, milliseconds);
     auto audioPlaying = Instruments->Update(input, now);
     while (!actions.empty() && actions.front().Tick <= now) {
         const auto action = actions.front().Value;
@@ -39,12 +53,12 @@ void EventState::Update() {
         else Instruments->Deactivate(action.Trigger, now);
         audioPlaying = Instruments->Update(input, now);
     }
-    if (Snapshot) Snapshot->Update(input, static_cast<double>(now - started) / 48);
+    if (Snapshot) Snapshot->Update(input, milliseconds);
     if (State != PlaybackState::Stopping) State = Transport && Transport->IsSustaining() ? PlaybackState::Sustaining : PlaybackState::Playing;
     const bool audioFinished = !audioPlaying;
     const bool mayFinish = (Model->Definition.Flags & 2) == 0 || ending;
     if (State != PlaybackState::Stopping && mayFinish && audioFinished && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
-    if (State == PlaybackState::Stopping && audioFinished && mixFinished(static_cast<double>(now - started) / 48) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
+    if (State == PlaybackState::Stopping && audioFinished && mixFinished(milliseconds) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (pausedAt || State == PlaybackState::Stopped) return {};
@@ -52,8 +66,11 @@ std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (!actions.empty() && (!result || actions.front().Tick < *result)) result = actions.front().Tick;
     // Instrument and timeline action times are local to this event. The
     // scheduler compares boundaries from all events on the global clock.
-    if (result) *result += pausedTicks;
-    return result;
+    if (!result) return {};
+    if (*result <= localTick()) return Context->Clock.GetTick();
+    const auto wait = std::ceil((static_cast<double>(*result - started) - elapsed) / timelineRate);
+    if (wait >= static_cast<double>(std::numeric_limits<std::uint64_t>::max() - Context->Clock.GetTick())) return {};
+    return Context->Clock.GetTick() + static_cast<std::uint64_t>(wait);
 }
 void EventState::StartEvent(const Bank::Guid& event) {
     auto context = Context;

@@ -55,6 +55,12 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             EventError(event->GetId(), error.what());
         }
     };
+    auto collectSnapshot = [&](const auto& event) {
+        if (event->state->Snapshot) {
+            const auto& layers = event->state->Snapshot->GetLayers();
+            snapshots.insert(snapshots.end(), layers.begin(), layers.end());
+        }
+    };
     rendering = true;
     try {
         std::chrono::steady_clock::duration busTime{};
@@ -65,12 +71,16 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             after.Advance(block);
             const auto endTick = after.GetTick();
             std::size_t prepared = Events.size();
+            // The transport and PCM mixer must see the same bus pitch, even
+            // on the first block after a snapshot parameter changes.
+            snapshots.clear();
             for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
-                dispatch(event, [&] {
-                    event->state->Update();
-                    event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
-                });
+                dispatch(event, [&] { event->state->Update(); });
+                collectSnapshot(event);
             }
+            Buses.SetSnapshots(snapshots);
+            for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
+                dispatch(event, [&] { event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick())); });
             std::size_t remaining = block;
             while (remaining) {
                 for (unsigned pass = 0;; ++pass) {
@@ -97,10 +107,7 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                             count = std::min<std::uint64_t>(count, Clock.FramesUntil(*next));
                         }
                     });
-                    if (event->state->Snapshot) {
-                        const auto& layers = event->state->Snapshot->GetLayers();
-                        snapshots.insert(snapshots.end(), layers.begin(), layers.end());
-                    }
+                    collectSnapshot(event);
                 }
                 const auto busStarted = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 Buses.SetSnapshots(snapshots);

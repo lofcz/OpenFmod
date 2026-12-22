@@ -57,7 +57,9 @@ void EventState::Start(const SoundStart& position) {
     controllerOverrides.clear();
     ending = false;
     pausedTicks = 0;
-    started = updated = localTick();
+    started = updated = clockTick();
+    timelineRate = 1;
+    elapsed = 0;
     plannedUntil = started;
     const auto offset = static_cast<double>(position.OffsetTicks) + static_cast<double>(duration) * position.OffsetPercent / 100;
     if (offset > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline offset overflow");
@@ -98,8 +100,8 @@ void EventState::SetPaused(bool value) {
 void EventState::Stop(bool immediate) {
     SetPaused(false);
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
-    const auto tick = localTick();
-    Instruments->Stop(immediate, tick);
+    const auto tick = clockTick();
+    Instruments->Stop(immediate, localTick());
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(static_cast<double>(tick - started) / 48);
     if (!immediate && EventProperties) EventProperties->Release(static_cast<double>(tick - started) / 48);
     if (!immediate) for (auto& entry : mix) entry.second->Release(static_cast<double>(tick - started) / 48);

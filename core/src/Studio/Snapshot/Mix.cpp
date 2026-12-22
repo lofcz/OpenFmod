@@ -1,10 +1,16 @@
 #include "OpenFmod/Studio/Snapshot/Mix.hpp"
+#include <algorithm>
 #include <cmath>
 namespace OpenFmod::Studio {
 bool SnapshotContribution::operator==(const SnapshotContribution& other) const {
     return Priority == other.Priority && Value == other.Value && Intensity == other.Intensity && Additive == other.Additive && Resolution == other.Resolution;
 }
 bool SnapshotMix::SetLayers(const std::vector<SnapshotLayer>& layers) {
+    // Transport planning and rendering usually consume the same layers.
+    // Avoid rebuilding the nested property maps for an unchanged snapshot.
+    if (std::equal(layers.begin(), layers.end(), previous.begin(), previous.end(), [](const auto& a, const auto& b) {
+        return a.Target == b.Target && a.Property == b.Property && a.Contribution == b.Contribution;
+    })) return false;
     decltype(values) updated;
     for (const auto& layer : layers) {
         const auto& value = layer.Contribution;
@@ -12,6 +18,7 @@ bool SnapshotMix::SetLayers(const std::vector<SnapshotLayer>& layers) {
             || (value.Resolution != SnapshotResolution::Average && value.Resolution != SnapshotResolution::Replace)) throw FormatError("Invalid snapshot mix layer");
         updated[layer.Target][layer.Property].push_back(value);
     }
+    previous = layers;
     if (values == updated) return false;
     values.swap(updated);
     return true;

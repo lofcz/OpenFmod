@@ -43,6 +43,10 @@ Voice& Mixer::requireVoice(std::uint64_t voice) {
     if (found == voices.end()) throw FormatError("Unknown audio voice");
     return found->second;
 }
+float Mixer::GetPitch() const {
+    const auto lock = lockAccess();
+    return pitch;
+}
 void Mixer::SetPitch(float value) {
     if (!std::isfinite(value) || value <= 0) throw FormatError("Invalid mixer pitch");
     const auto lock = lockAccess();

@@ -15,6 +15,7 @@ public:
     bool IsPlaying(std::uint64_t voice) const;
     void SetGain(float value);
     void SetPitch(float value);
+    float GetPitch() const;
     void SetVoiceGain(std::uint64_t voice, float value);
     void SetVoicePitch(std::uint64_t voice, float value);
     std::optional<std::uint64_t> FramesUntilNextEnd() const;

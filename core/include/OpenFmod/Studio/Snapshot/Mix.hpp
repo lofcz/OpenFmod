@@ -8,6 +8,7 @@ public:
     float Resolve(const Bank::Guid& target, std::uint32_t property, float base, AutomationType type, const Mapping* mapping = nullptr) const;
     void ValidateTarget(const Bank::Guid& target, const std::function<bool(std::uint32_t)>& accepts) const;
 private:
+    std::vector<SnapshotLayer> previous;
     std::map<Bank::Guid, std::map<std::uint32_t, std::vector<SnapshotContribution>>> values;
 };
 }
