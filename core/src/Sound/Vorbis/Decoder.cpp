@@ -7,7 +7,10 @@
 namespace OpenFmod::Sound::Vorbis {
 class Decoder::Stream {
 public:
-    Stream(const Sample& sample, SetupRegistry& registry) : reader(sample.Data), channels(sample.Channels), frames(sample.Frames) {
+    Stream(const Sample& sample, SetupRegistry& registry, SeekPoint start)
+        : reader(sample.Data), channels(sample.Channels), frames(sample.Frames), position(start.Frame) {
+        if (position > frames) throw FormatError("Vorbis seek exceeds sample duration");
+        reader.Read(start.Offset);
         if (!sample.VorbisSetup) throw FormatError("Missing Vorbis setup checksum");
         if (frames > std::numeric_limits<std::size_t>::max() / channels) throw FormatError("Decoded sample is too large");
         setup = registry.Prepare(sample.Rate, channels, *sample.VorbisSetup);
@@ -62,7 +65,8 @@ private:
     std::size_t frames;
     std::size_t position{};
 };
-Decoder::Decoder(const Sample& sample, SetupRegistry& registry) : stream(std::make_unique<Stream>(sample, registry)) {}
+Decoder::Decoder(const Sample& sample, SetupRegistry& registry, SeekPoint start)
+    : stream(std::make_unique<Stream>(sample, registry, start)) {}
 Decoder::~Decoder() = default;
 std::size_t Decoder::Read(float* output, std::size_t frames) { return stream->Read(output, frames); }
 std::size_t Decoder::Position() const { return stream->Position(); }

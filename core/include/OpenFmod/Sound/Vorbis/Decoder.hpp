@@ -6,7 +6,7 @@
 namespace OpenFmod::Sound::Vorbis {
 class Decoder {
 public:
-    Decoder(const Sample& sample, SetupRegistry& registry);
+    Decoder(const Sample& sample, SetupRegistry& registry, SeekPoint start = {});
     ~Decoder();
     std::size_t Read(float* output, std::size_t frames);
     std::size_t Position() const;
