@@ -56,6 +56,7 @@ void BusGraph::prune() {
         std::set<Bank::Guid> modulators;
         for (const auto& [identity, node] : nodes) if (retained.count(node.AudioId)) {
             retained.insert(node.ParentAudioId);
+            for (const auto& send : node.Sends) retained.insert(send.second.Branch->Destination);
             for (const auto& [id, effect] : node.EffectModels) for (const auto& [property, settings] : effect->Properties) {
                 modulators.insert(settings.Modulators.begin(), settings.Modulators.end());
                 static_cast<void>(id);

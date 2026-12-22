@@ -45,7 +45,7 @@ void EffectProcessor::Process(const float* input, float* output, std::size_t fra
     }
     std::visit([&](auto& processor) {
         using TProcessor = std::decay_t<decltype(processor)>;
-        if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq> || std::is_same_v<TProcessor, Audio::MultibandEq> || std::is_same_v<TProcessor, Audio::Reverb> || std::is_same_v<TProcessor, Audio::Compressor>) {
+        if constexpr (std::is_same_v<TProcessor, StandardEffect> || std::is_same_v<TProcessor, Audio::ThreeBandEq> || std::is_same_v<TProcessor, Audio::MultibandEq> || std::is_same_v<TProcessor, Audio::Reverb> || std::is_same_v<TProcessor, Audio::Compressor>) {
             processor.Process(output, frames, channels);
         } else throw FormatError("Effect requires a stereo input layout");
     }, unit);

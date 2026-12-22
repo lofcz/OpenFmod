@@ -12,6 +12,14 @@ struct Effect {
     std::vector<EffectParameter> Parameters;
     std::map<std::uint32_t, Property> Properties;
 };
+struct Send {
+    Bank::Guid Id{};
+    Bank::Guid ReturnBus{};
+    float GainDecibels{};
+    bool Bypassed{};
+    std::map<std::uint32_t, Property> Properties;
+};
+Send ReadSend(std::string_view bytes, const Bank::Chunk& chunk);
 struct Sidechain {
     Bank::Guid Id{};
     bool LegacyFlag{};

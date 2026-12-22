@@ -3,23 +3,46 @@
 namespace OpenFmod::Studio {
 void EventState::initializeMix() {
     mix.clear();
+    if (!Model->Properties.empty()) {
+        std::map<std::uint32_t, float> base{{31, Model->Definition.MaximumDistance}};
+        EventProperties = std::make_unique<PropertySet>(Context->Resources, std::move(base),
+            Model->Properties, *Bindings, [this] { return Context->Random(); });
+    }
     if (!Routing) return;
+    EffectProperties = Context->Buses.BindEffects(Routing->Scope, Bindings, [this] { return Context->Random(); });
     auto buses = Model->Definition.Groups;
     buses.push_back(Model->Definition.MasterBus);
     for (const auto& id : buses) {
         const auto& bus = Context->Resources.Require<Bus>(id);
+        for (const auto* chain : {&bus.PreEffects, &bus.PostEffects}) for (const auto& effect : *chain) {
+            if (!Context->Resources.Contains<Send>(effect.Id)) continue;
+            const auto& send = Context->Resources.Require<Send>(effect.Id);
+            if (send.Properties.empty()) continue;
+            std::map<std::uint32_t, float> base{{0, send.GainDecibels}};
+            mix.emplace(std::make_pair(id, effect.Id), std::make_unique<PropertySet>(
+                Context->Resources, std::move(base), send.Properties, *Bindings, [this] { return Context->Random(); }));
+        }
         if (bus.Properties.empty()) continue;
         std::map<std::uint32_t, float> base{{0, bus.Levels.VolumeDecibels}, {1, bus.Levels.PitchSemitones}};
-        mix.emplace(id, std::make_unique<PropertySet>(Context->Resources, std::move(base), bus.Properties, *Bindings, [this] { return Context->Random(); }));
+        mix.emplace(std::make_pair(id, Bank::Guid{}), std::make_unique<PropertySet>(Context->Resources, std::move(base), bus.Properties, *Bindings, [this] { return Context->Random(); }));
     }
 }
 void EventState::updateMix(const AutomationInput& input, double milliseconds) {
+    if (EventProperties) {
+        EventProperties->Update(input, milliseconds);
+        MaximumDistance = EventProperties->Get(31);
+    }
+    for (auto& effect : EffectProperties) effect->Update(input, milliseconds);
     for (auto& [id, properties] : mix) {
         properties->Update(input, milliseconds);
-        Context->Buses.SetLevels(id, properties->Get(0), properties->Get(1), Routing->Scope);
+        if (id.second == Bank::Guid{})
+            Context->Buses.SetLevels(id.first, properties->Get(0), properties->Get(1), Routing->Scope);
+        else Context->Buses.SetSendLevel(id.first, id.second, properties->Get(0), Routing->Scope);
     }
 }
 bool EventState::mixFinished(double milliseconds) const {
+    if (EventProperties && !EventProperties->IsFinished(milliseconds)) return false;
+    for (const auto& effect : EffectProperties) if (!effect->IsFinished(milliseconds)) return false;
     return std::all_of(mix.begin(), mix.end(), [milliseconds](const auto& entry) { return entry.second->IsFinished(milliseconds); });
 }
 }

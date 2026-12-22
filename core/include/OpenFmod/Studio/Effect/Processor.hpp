@@ -1,6 +1,7 @@
 #ifndef OPENFMOD_STUDIO_EFFECT_PROCESSOR_HPP
 #define OPENFMOD_STUDIO_EFFECT_PROCESSOR_HPP
 #include "OpenFmod/Studio/Effect/Configuration.hpp"
+#include "OpenFmod/Studio/Effect/Standard.hpp"
 #include "OpenFmod/Audio/Dynamics/SignalTap.hpp"
 #include <memory>
 #include <optional>
@@ -18,7 +19,7 @@ public:
     void Process(const float* input, float* output, std::size_t frames, Audio::SpeakerMode inputLayout) override;
     void ProcessWithSidechain(float* stereo, std::size_t frames, const float* sidechain, std::size_t channels);
 private:
-    using Unit = std::variant<Audio::Compressor, Audio::Reverb, Audio::Panner, Audio::ThreeBandEq, Audio::MultibandEq>;
+    using Unit = std::variant<Audio::Compressor, Audio::Reverb, Audio::Panner, Audio::ThreeBandEq, Audio::MultibandEq, StandardEffect>;
     void prepareSidechain(std::size_t frames);
     static Unit create(const Effect& effect, std::uint32_t sampleRate);
     std::vector<EffectParameter> parameters;

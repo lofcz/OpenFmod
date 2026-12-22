@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Playback/Multi.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
@@ -6,6 +7,8 @@ MultiPlayback::MultiPlayback(const Library& library, const Bank::Guid& instrumen
     : library(library), model(library.Retain<Instrument>(instrument)), controls(library, *model, bindings, random),
       random(std::move(random)), cursor(std::move(cursor)), factory(std::move(factory)) {
     if (!std::holds_alternative<MultiInstrument>(model->Definition.Source) || !model->Variants) throw FormatError("Multi playback requires a playlist instrument");
+    const auto& settings = std::get<MultiInstrument>(model->Definition.Source).Scatter;
+    if (settings) scatter = &*settings;
     if (!this->random || !this->cursor || !this->factory) throw FormatError("Missing playlist playback dependency");
 }
 void MultiPlayback::next(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
@@ -21,6 +24,15 @@ void MultiPlayback::next(const AutomationInput& input, double milliseconds, cons
     child = std::move(playback);
     childStart = milliseconds;
 }
+void MultiPlayback::spawn(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
+    // A scatter instrument runs for the duration of its timeline trigger.
+    // Already-started children can overlap until the voice limit is reached.
+    const auto span = scatter->MaximumInterval - scatter->MinimumInterval;
+    nextSpawn = milliseconds + std::max(1.0, scatter->MinimumInterval + double(random()) * span);
+    if (voices.size() >= scatter->MaxVoices || random() * 100 >= scatter->Probability) return;
+    next(input, milliseconds, offset);
+    voices.emplace_back(milliseconds, std::move(child));
+}
 void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input) {
     if (started) throw FormatError("Playlist playback has already started");
     if (start.Repeats < -1 || !std::isfinite(start.OffsetPercent) || start.OffsetPercent < 0 || start.OffsetPercent > 100) throw FormatError("Invalid playlist start position");
@@ -30,7 +42,10 @@ void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input)
         return;
     }
     controls.Update(input, 0);
-    next(input, 0, start);
+    if (scatter) {
+        emitting = true;
+        spawn(input, 0, start);
+    } else next(input, 0, start);
     repeats = start.Repeats;
     started = true;
     Update(input, 0);
@@ -44,6 +59,16 @@ void MultiPlayback::Update(const AutomationInput& input, double milliseconds, fl
     controls.Update(input, milliseconds);
     if (releasing && controls.IsFinished(milliseconds)) {
         Stop(true, milliseconds);
+        return;
+    }
+    if (scatter) {
+        voices.erase(std::remove_if(voices.begin(), voices.end(), [](const auto& voice) {
+            return !voice.second->IsPlaying();
+        }), voices.end());
+        if (emitting && milliseconds >= nextSpawn) spawn(input, milliseconds, {});
+        for (auto& [begin, voice] : voices)
+            voice->Update(input, milliseconds - begin, parentGain * controls.GetGain(), parentPitch * controls.GetPitch(input));
+        finished = !emitting && voices.empty();
         return;
     }
     std::size_t empty = 0;
@@ -62,8 +87,10 @@ void MultiPlayback::Stop(bool immediate, double milliseconds) {
     if (!started) throw FormatError("Playlist playback has not started");
     if (!std::isfinite(milliseconds) || milliseconds < lastUpdate) throw FormatError("Invalid playlist stop time");
     if (finished) return;
+    emitting = false;
     if (immediate) {
-        child->Stop(true, milliseconds - childStart);
+        if (child) child->Stop(true, milliseconds - childStart);
+        for (auto& [begin, voice] : voices) voice->Stop(true, milliseconds - begin);
         finished = true;
     } else if (!releasing) {
         controls.Release(milliseconds);
@@ -72,14 +99,20 @@ void MultiPlayback::Stop(bool immediate, double milliseconds) {
         if (controls.IsFinished(milliseconds)) Stop(true, milliseconds);
     }
 }
-bool MultiPlayback::IsPlaying() const { return started && !finished && (child->IsPlaying() || (!releasing && repeats != 0)); }
+bool MultiPlayback::IsPlaying() const {
+    if (!started || finished) return false;
+    if (scatter) return emitting || !voices.empty();
+    return child->IsPlaying() || (!releasing && repeats != 0);
+}
 void MultiPlayback::End(bool cutOff, double milliseconds) {
     if (!started || !std::isfinite(milliseconds) || milliseconds < lastUpdate) throw FormatError("Invalid playlist end time");
     if (finished) return;
     if (cutOff || (model->Settings.Flags & 1) || controls.HasEnvelope()) Stop(false, milliseconds);
     else {
         repeats = 0;
-        child->End(false, milliseconds - childStart);
+        emitting = false;
+        if (child) child->End(false, milliseconds - childStart);
+        for (auto& [begin, voice] : voices) voice->End(false, milliseconds - begin);
     }
 }
 }

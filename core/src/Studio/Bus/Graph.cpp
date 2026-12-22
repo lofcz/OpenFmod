@@ -60,8 +60,8 @@ std::uint64_t BusGraph::resolve(const Bank::Guid& bus, std::uint64_t scope, Even
         const auto audioId = node.AudioId;
         const auto allocated = now();
         try {
-            attach(node, model->PreEffects, Audio::ProcessingStage::BeforeFader);
-            attach(node, model->PostEffects, Audio::ProcessingStage::AfterFader);
+            attach(node, model->PreEffects, Audio::ProcessingStage::BeforeFader, identity.first != 0);
+            attach(node, model->PostEffects, Audio::ProcessingStage::AfterFader, identity.first != 0);
             const auto attached = now();
             applySnapshots(node);
             if (profile) {
@@ -70,7 +70,7 @@ std::uint64_t BusGraph::resolve(const Bank::Guid& bus, std::uint64_t scope, Even
                 profile->AttachEffectsMicroseconds += micros(attached - allocated);
                 profile->ApplyLevelsMicroseconds += micros(now() - attached);
             }
-            const bool needsConnections = !node.Sidechains.empty() || std::any_of(node.EffectModels.begin(), node.EffectModels.end(), [&](const auto& entry) {
+            const bool needsConnections = !node.Sends.empty() || !node.Sidechains.empty() || std::any_of(node.EffectModels.begin(), node.EffectModels.end(), [&](const auto& entry) {
                 if (controls.count(entry.first)) return true;
                 return std::any_of(entry.second->Properties.begin(), entry.second->Properties.end(), [&](const auto& property) {
                     return std::any_of(property.second.Modulators.begin(), property.second.Modulators.end(), [&](const auto& id) {

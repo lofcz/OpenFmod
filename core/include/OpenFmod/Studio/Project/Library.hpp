@@ -4,7 +4,7 @@
 #include <variant>
 namespace OpenFmod::Studio {
 using Resource = std::variant<const PropertyModel<Event>*, const TimelineResource*, const Instrument*, const Bus*,
-    const Effect*, const Sidechain*, const Snapshot*, const VolumeControl*, const Parameter*, const ParameterLayout*,
+    const Effect*, const Send*, const Sidechain*, const Snapshot*, const VolumeControl*, const Parameter*, const ParameterLayout*,
     const Controller*, const Curve*, const Mapping*, const PropertyModel<Modulation>*, const Sound::Sample*>;
 class Library {
 public:

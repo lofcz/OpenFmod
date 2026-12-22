@@ -53,6 +53,7 @@ add_library(OpenFmod STATIC
     src/Studio/Effect/PannerConfiguration.cpp
     src/Studio/Effect/Channels.cpp
     src/Studio/Effect/Processor.cpp
+    src/Studio/Effect/Standard.cpp
     src/Studio/Effect/Model.cpp
     src/Studio/Snapshot/Model.cpp
     src/Studio/Snapshot/Resolver.cpp

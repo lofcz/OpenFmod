@@ -38,6 +38,20 @@ Effect ReadEffect(std::string_view bytes, const Bank::Chunk& chunk) {
     result.Properties = ReadProperties(bytes, chunk.Require("LIST", "PRPS"));
     return result;
 }
+Send ReadSend(std::string_view bytes, const Bank::Chunk& chunk) {
+    if (chunk.Id != "LIST" || chunk.Form != "SEFF" || chunk.Children.size() != 2)
+        throw FormatError("Invalid send effect container");
+    Binary::Reader reader(chunk.Require("SEFB").Data(bytes));
+    Send result;
+    result.Id = Bank::ReadGuid(reader);
+    result.ReturnBus = Bank::ReadGuid(reader);
+    result.GainDecibels = reader.Float();
+    result.Bypassed = reader.Boolean();
+    reader.Finish();
+    if (!std::isfinite(result.GainDecibels)) throw FormatError("Nonfinite send gain");
+    result.Properties = ReadProperties(bytes, chunk.Require("LIST", "PRPS"));
+    return result;
+}
 Sidechain ReadSidechain(std::string_view bytes, const Bank::Chunk& chunk) {
     if (chunk.Id != "LIST" || chunk.Form != "SCFF" || chunk.Children.size() != 2) {
         throw FormatError("Invalid sidechain container");

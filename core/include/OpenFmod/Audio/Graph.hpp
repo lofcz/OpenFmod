@@ -20,6 +20,15 @@ public:
     Mixer& GetMixer(std::uint64_t bus);
     void SetGain(std::uint64_t bus, float gain);
     void SetPitch(std::uint64_t bus, float pitch);
+    // A non-destructive branch in the pre/post-fader chain. The owner
+    // schedules a dependency on the return bus before rendering.
+    struct Send {
+        std::uint64_t Destination{};
+        float Gain{};
+        std::optional<MixMatrix> Matrix;
+        SpeakerMode InputLayout{};
+    };
+    void AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send);
     void AddProcessor(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioProcessor> processor);
     void AddTransform(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioTransform> processor);
     void Render(float* stereo, std::size_t frames);

@@ -1,13 +1,26 @@
 #ifndef OPENFMOD_STUDIO_INSTRUMENT_DEFINITION_HPP
 #define OPENFMOD_STUDIO_INSTRUMENT_DEFINITION_HPP
 #include "OpenFmod/Bank/Identity.hpp"
+#include <optional>
 #include <string>
 #include <variant>
 namespace OpenFmod::Studio {
 struct WaveInstrument {
     Bank::Guid Source{};
 };
-struct MultiInstrument {};
+struct ScatterSettings {
+    std::uint32_t MinimumInterval{};
+    std::uint32_t MaximumInterval{};
+    float MinimumScale{};
+    float MaximumScale{};
+    std::uint32_t MaxVoices{};
+    float Probability{};
+    float MinimumDistance{};
+    float MaximumDistance{};
+};
+struct MultiInstrument {
+    std::optional<ScatterSettings> Scatter;
+};
 struct SilenceInstrument {
     float DurationMilliseconds{};
 };

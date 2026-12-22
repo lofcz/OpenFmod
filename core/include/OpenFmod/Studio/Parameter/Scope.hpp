@@ -13,6 +13,7 @@ public:
     Bank::Guid FindId(const std::string& name) const;
     void SetValue(const Bank::Guid& id, float value, bool immediate = false);
     void SetAutomaticValue(const Bank::Guid& id, float value, bool immediate = false);
+    void SetAutomaticDistance(float value);
     void Advance(double seconds);
 private:
     struct Entry {

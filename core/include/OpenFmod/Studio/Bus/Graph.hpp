@@ -14,8 +14,11 @@ public:
     void SetSnapshots(const std::vector<SnapshotLayer>& layers);
     std::uint64_t CreateScope(const Event& event, std::uint64_t parentScope = 0, std::optional<Bank::Guid> input = {}, EventCreationProfile* profile = nullptr);
     void RemoveScope(std::uint64_t scope);
+    std::vector<std::shared_ptr<PropertySet>> BindEffects(std::uint64_t scope,
+        std::shared_ptr<const AutomationBindings> bindings, const std::function<float()>& random);
     std::uint64_t Resolve(const Bank::Guid& bus, std::uint64_t scope = 0);
     void SetVolume(const Bank::Guid& bus, float volume, std::uint64_t scope = 0);
+    void SetSendLevel(const Bank::Guid& bus, const Bank::Guid& send, float decibels, std::uint64_t scope);
     void SetLevels(const Bank::Guid& bus, float decibels, float semitones, std::uint64_t scope);
     void SetPitch(const Bank::Guid& bus, float pitch, std::uint64_t scope = 0);
     Audio::Mixer& GetMixer(const Bank::Guid& bus, std::uint64_t scope = 0);
@@ -30,6 +33,12 @@ private:
         Bank::Guid Input;
         std::set<Bank::Guid> Local;
         std::uint64_t Parent{};
+        std::shared_ptr<const AutomationBindings> Bindings;
+    };
+    struct SendRoute {
+        std::shared_ptr<const Send> Model;
+        std::shared_ptr<Audio::Graph::Send> Branch;
+        float Level;
     };
     struct Node {
         std::uint64_t AudioId{};
@@ -40,6 +49,7 @@ private:
         std::optional<MixControls> AnimatedLevels;
         float UserGain{1};
         float UserPitch{1};
+        std::map<Bank::Guid, SendRoute> Sends;
         std::map<Bank::Guid, std::shared_ptr<const Effect>> EffectModels;
         std::map<Bank::Guid, std::shared_ptr<EffectProcessor>> Effects;
         std::map<Bank::Guid, std::shared_ptr<PropertySet>> EffectProperties;
@@ -48,7 +58,7 @@ private:
     };
     Key key(const Bank::Guid& bus, std::uint64_t scope) const;
     std::uint64_t resolve(const Bank::Guid& bus, std::uint64_t scope, EventCreationProfile* profile = nullptr);
-    void attach(Node& node, const std::vector<BusEffect>& effects, Audio::ProcessingStage stage);
+    void attach(Node& node, const std::vector<BusEffect>& effects, Audio::ProcessingStage stage, bool local);
     void connect();
     void prune();
     void removeNodes(const NodeRemoval& removed);

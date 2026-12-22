@@ -35,13 +35,25 @@ void ParameterScope::Refresh(const Library& library) {
 }
 void ParameterScope::add(std::shared_ptr<const Parameter> model, ParameterScope* globals) {
     if (entries.count(model->Id)) return;
-    if (names.count(model->Name)) throw FormatError("Ambiguous parameter name in scope");
+    if (const auto found = names.find(model->Name); found != names.end()) {
+        // Several distance curves may share a display name. Each has
+        // its own GUID and range and follows the same listener distance.
+        const auto& prior = *require(found->second).State;
+        if (!(model->Flags & 16) || model->Type != 1 || !prior.IsReadOnly() || prior.GetModel().Type != 1)
+            throw FormatError("Ambiguous parameter name in scope");
+    }
     Entry entry;
     if (globals && (model->Flags & 1) != 0) {
         entry.State = globals->require(model->Id).State;
     } else {
-        if (model->Default == std::numeric_limits<float>::max()) throw FormatError("Parameter requires an explicit initial value");
-        entry.State = std::make_shared<ParameterState>(model, model->Default);
+        float initial = model->Default;
+        if (initial == std::numeric_limits<float>::max()) {
+            // Automatic parameters have no author-specified default. Start
+            // with coincident source and listener until a transform arrives.
+            if (!model->Type) throw FormatError("Parameter requires an explicit initial value");
+            initial = 0;
+        }
+        entry.State = std::make_shared<ParameterState>(model, initial);
         entry.Owned = true;
     }
     names.emplace(model->Name, model->Id);
@@ -68,6 +80,12 @@ void ParameterScope::SetAutomaticValue(const Bank::Guid& id, float value, bool i
     auto& entry = require(id);
     if (!entry.Owned) throw FormatError("Global parameter cannot be set through an event");
     entry.State->SetAutomaticValue(value, immediate);
+}
+void ParameterScope::SetAutomaticDistance(float value) {
+    for (auto& [id, entry] : entries) {
+        if (entry.Owned && entry.State->IsReadOnly() && entry.State->GetModel().Type == 1)
+            entry.State->SetAutomaticValue(value, true);
+    }
 }
 void ParameterScope::Advance(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid parameter elapsed time");

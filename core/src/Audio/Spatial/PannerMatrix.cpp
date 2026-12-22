@@ -16,12 +16,19 @@ void validate(const PannerSettings& settings) {
         || settings.HeightBlend < -1 || settings.HeightBlend > 1 || settings.Listeners.empty() || settings.Listeners.size() > 8) {
         throw FormatError("Invalid panner settings");
     }
-    if (settings.EnabledSpeakers != 4095) throw FormatError("Restricted speaker layouts are not implemented");
+    if (settings.EnabledSpeakers & ~4095u) throw FormatError("Invalid speaker mask");
     for (const auto& listener : settings.Listeners) {
         const float components[]{listener.Weight, listener.Direction, listener.Rotation, listener.Distance, listener.HorizontalDistance};
         for (const auto value : components) if (!std::isfinite(value)) throw FormatError("Nonfinite listener parameter");
         if (listener.Weight < 0 || listener.Distance < 0 || listener.HorizontalDistance < 0) throw FormatError("Invalid listener parameters");
     }
+}
+bool enabled(const PannerSettings& settings, std::size_t channel) {
+    // The mask uses physical channels. Compact layouts omit the centre
+    // and/or LFE slots in their projection matrices.
+    if (settings.Layout == SpeakerMode::Quad && channel >= 2) channel += 2;
+    if (settings.Layout == SpeakerMode::Surround && channel >= 3) ++channel;
+    return (settings.EnabledSpeakers & (1u << channel)) != 0;
 }
 void add(std::vector<float>& output, const std::vector<float>& input, float gain) {
     for (std::size_t index = 0; index < output.size(); ++index) output[index] += input[index] * gain;
@@ -29,10 +36,14 @@ void add(std::vector<float>& output, const std::vector<float>& input, float gain
 }
 std::array<float, 4> PannerMatrix(const PannerSettings& settings) {
     validate(settings);
-    if (settings.Mode == 0) return {0.5f, 0.5f, 0.5f, 0.5f};
+    if (settings.Mode == 0) {
+        const float left = enabled(settings, 0) ? 0.5f : 0;
+        const float right = enabled(settings, 1) ? 0.5f : 0;
+        return {left, right, left, right};
+    }
     if (settings.Mode == 1) {
         const auto gain = StereoBalance(settings.Balance);
-        return {gain[0], 0, 0, gain[1]};
+        return {enabled(settings, 0) ? gain[0] : 0, 0, 0, enabled(settings, 1) ? gain[1] : 0};
     }
     const Speakers speakers(settings.Layout);
     const auto channels = speakers.GetChannels();
@@ -78,6 +89,7 @@ std::array<float, 4> PannerMatrix(const PannerSettings& settings) {
     for (std::size_t input = 0; input < 2; ++input) {
         for (std::size_t output = 0; output < 2; ++output) {
             for (std::size_t channel = 0; channel < channels; ++channel) {
+                if (!enabled(settings, channel)) continue;
                 result[input * 2 + output] += matrix[input * channels + channel] * downmix[output * channels + channel];
             }
         }
@@ -119,7 +131,9 @@ std::array<float, 2> MonoPannerMatrix(const PannerSettings& settings) {
     if (channels >= 6 && settings.LowFrequencyUpmix) matrix[3] = settings.LowFrequencyDecibels <= -80 ? 0 : std::pow(10.0f, settings.LowFrequencyDecibels * 0.05f);
     const auto downmix = speakers.StereoDownmix();
     std::array<float, 2> result{};
-    for (std::size_t output = 0; output < 2; ++output) for (std::size_t channel = 0; channel < channels; ++channel) result[output] += matrix[channel] * downmix[output * channels + channel];
+    for (std::size_t output = 0; output < 2; ++output) for (std::size_t channel = 0; channel < channels; ++channel) {
+        if (enabled(settings, channel)) result[output] += matrix[channel] * downmix[output * channels + channel];
+    }
     return result;
 }
 

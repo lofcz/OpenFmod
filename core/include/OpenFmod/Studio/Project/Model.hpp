@@ -34,6 +34,7 @@ struct Project {
     std::map<Bank::Guid, Instrument> Instruments;
     std::map<Bank::Guid, Bus> Buses;
     std::map<Bank::Guid, Effect> Effects;
+    std::map<Bank::Guid, Send> Sends;
     std::map<Bank::Guid, Sidechain> Sidechains;
     std::map<Bank::Guid, Snapshot> Snapshots;
     std::map<Bank::Guid, VolumeControl> VolumeControls;

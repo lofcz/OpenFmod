@@ -40,6 +40,7 @@ void Library::add(const std::shared_ptr<const Project>& project) {
     collect(project->Instruments);
     collect(project->Buses);
     collect(project->Effects);
+    collect(project->Sends);
     collect(project->Sidechains);
     collect(project->Snapshots);
     collect(project->VolumeControls);

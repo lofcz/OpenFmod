@@ -13,7 +13,7 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
       Playlists(Context->Resources, Context->Playlists) {
     BankId = Context->Resources.GetOwner<PropertyModel<Event>>(event)->Id;
     const auto& definition = Model->Definition;
-    if (!Model->Properties.empty()) throw FormatError("Event level animated properties require runtime bindings");
+    MaximumDistance = definition.MaximumDistance;
     if (definition.MasterBus != Bank::Guid{}) {
         using Clock = std::chrono::steady_clock;
         const auto started = profile ? Clock::now() : Clock::time_point{};
@@ -84,6 +84,8 @@ void EventState::Stop(bool immediate) {
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     const auto tick = Context->Clock.GetTick();
     Instruments->Stop(immediate, tick);
+    if (!immediate) for (auto& effect : EffectProperties) effect->Release(static_cast<double>(tick - started) / 48);
+    if (!immediate && EventProperties) EventProperties->Release(static_cast<double>(tick - started) / 48);
     if (!immediate) for (auto& entry : mix) entry.second->Release(static_cast<double>(tick - started) / 48);
     if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
     actions.clear();

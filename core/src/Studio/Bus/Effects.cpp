@@ -1,7 +1,35 @@
 #include "OpenFmod/Studio/Bus/Graph.hpp"
 #include "OpenFmod/Studio/Levels.hpp"
 namespace OpenFmod::Studio {
-void BusGraph::attach(Node& node, const std::vector<BusEffect>& effects, Audio::ProcessingStage stage) {
+namespace {
+std::shared_ptr<PropertySet> effectProperties(const Library& library, const Effect& model,
+    const AutomationBindings& bindings, const std::function<float()>& random) {
+    std::map<std::uint32_t, float> base;
+    for (std::size_t index = 0; index < model.Parameters.size(); ++index) {
+        if (const auto value = std::get_if<float>(&model.Parameters[index])) base.emplace(static_cast<std::uint32_t>(1000 + index), *value);
+    }
+    return std::make_shared<PropertySet>(library, std::move(base), model.Properties, bindings, random);
+}
+}
+std::vector<std::shared_ptr<PropertySet>> BusGraph::BindEffects(std::uint64_t scope,
+    std::shared_ptr<const AutomationBindings> bindings, const std::function<float()>& random) {
+    // Scope-local effects use the owning event's controllers and clock. A
+    // nested voice can keep the routing alive after the parent has stopped.
+    auto& owner = scopes.at(scope);
+    owner.Bindings = std::move(bindings);
+    std::vector<std::shared_ptr<PropertySet>> result;
+    for (auto it = nodes.lower_bound({scope, {}}); it != nodes.end() && it->first.first == scope; ++it) {
+        auto& node = it->second;
+        for (const auto& [id, model] : node.EffectModels) {
+            if (model->Properties.empty()) continue;
+            auto properties = effectProperties(library, *model, *owner.Bindings, random);
+            node.EffectProperties[id] = properties;
+            result.push_back(std::move(properties));
+        }
+    }
+    return result;
+}
+void BusGraph::attach(Node& node, const std::vector<BusEffect>& effects, Audio::ProcessingStage stage, bool local) {
     for (const auto& item : effects) {
         if (library.Contains<Effect>(item.Id)) {
             const auto retained = library.Retain<Effect>(item.Id);
@@ -18,15 +46,16 @@ void BusGraph::attach(Node& node, const std::vector<BusEffect>& effects, Audio::
                 --idleEffectCount;
                 *processor = cache.Prototype;
             }
-            if (!model.Properties.empty()) {
-                std::map<std::uint32_t, float> base;
-                for (std::size_t index = 0; index < model.Parameters.size(); ++index) {
-                    if (const auto value = std::get_if<float>(&model.Parameters[index])) base.emplace(static_cast<std::uint32_t>(1000 + index), *value);
-                }
-                node.EffectProperties.emplace(item.Id, std::make_shared<PropertySet>(library, std::move(base), model.Properties, effectBindings, std::function<float()>{}));
-            }
+            if (!local && !model.Properties.empty())
+                node.EffectProperties.emplace(item.Id, effectProperties(library, model, effectBindings, {}));
             if (!node.Effects.emplace(item.Id, processor).second) throw FormatError("Duplicate bus effect");
             graph.AddTransform(node.AudioId, stage, std::move(processor));
+        } else if (library.Contains<Send>(item.Id)) {
+            const auto send = library.Retain<Send>(item.Id);
+            auto branch = std::make_shared<Audio::Graph::Send>();
+            if (!node.Sends.emplace(item.Id, SendRoute{send, branch, send->GainDecibels}).second)
+                throw FormatError("Duplicate bus send");
+            graph.AddSend(node.AudioId, stage, std::move(branch));
         } else {
             const auto retained = library.Retain<Sidechain>(item.Id);
             node.Sidechains.emplace(item.Id, retained);
@@ -46,6 +75,12 @@ void BusGraph::connect() {
     do {
         previous = nodes.size();
         for (const auto& [identity, node] : nodes) {
+            for (const auto& [id, send] : node.Sends) {
+                if (send.Branch->Destination) continue;
+                if (library.Require<Bus>(send.Model->ReturnBus).Kind != BusKind::Return)
+                    throw FormatError("Send destination is not a return bus");
+                send.Branch->Destination = resolve(send.Model->ReturnBus, identity.first);
+            }
             for (const auto& [id, effect] : node.EffectModels) for (const auto& [propertyId, property] : effect->Properties) {
                 for (const auto& modulator : property.Modulators) for (const auto& bus : sourceBuses(modulator)) resolve(bus, identity.first);
                 static_cast<void>(id);
@@ -65,6 +100,12 @@ void BusGraph::connect() {
     } while (nodes.size() != previous);
     std::set<std::pair<std::uint64_t, std::uint64_t>> added;
     for (const auto& [identity, node] : nodes) {
+        for (const auto& [id, send] : node.Sends) {
+            const auto& destination = nodes.at(key(send.Model->ReturnBus, identity.first));
+            if (destination.ParentAudioId == node.AudioId) continue;
+            const auto edge = std::make_pair(node.AudioId, send.Branch->Destination);
+            if (!connections.count(edge)) added.insert(edge);
+        }
         for (const auto& [id, processor] : node.Effects) {
             const auto sources = controls.find(id);
             if (sources == controls.end()) continue;

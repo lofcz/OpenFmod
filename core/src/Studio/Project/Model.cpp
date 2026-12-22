@@ -86,12 +86,15 @@ Project ReadProject(std::string bytes) {
             } else if (form == "TLNS") {
                 auto value = readTimeline(data, child);
                 store(result.Timelines, value.Definition.Id, std::move(value));
-            } else if (form == "MUIS" || form == "WAIS" || form == "SLNS" || form == "EVIS" || form == "PRIS" || form == "CMDS") {
+            } else if (form == "SPIS" || form == "MUIS" || form == "WAIS" || form == "SLNS" || form == "EVIS" || form == "PRIS" || form == "CMDS") {
                 auto value = ReadInstrument(data, child);
                 store(result.Instruments, value.Definition.Id, std::move(value));
             } else if (form == "BEFX") {
                 auto value = ReadEffect(data, child);
                 store(result.Effects, value.Id, std::move(value));
+            } else if (form == "SEFX") {
+                auto value = ReadSend(data, child);
+                store(result.Sends, value.Id, std::move(value));
             } else if (form == "SCFX") {
                 auto value = ReadSidechain(data, child);
                 store(result.Sidechains, value.Id, std::move(value));

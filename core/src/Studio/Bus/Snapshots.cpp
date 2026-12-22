@@ -31,11 +31,24 @@ void BusGraph::applySnapshots(Node& node) {
             node.Effects.at(id)->SetParameter(i, value);
         }
     }
+    for (const auto& [id, send] : node.Sends) {
+        snapshots.ValidateTarget(id, [](auto property) { return property == 0; });
+        const auto value = snapshotProperty(id, 0, send.Level, send.Model->Properties, AutomationType::Volume);
+        send.Branch->Gain = send.Model->Bypassed ? 0 : VolumeGain(value);
+    }
     for (const auto& [id, sidechain] : node.Sidechains) {
         snapshots.ValidateTarget(id, [](auto property) { return property == 0; });
         const auto value = snapshotProperty(id, 0, sidechain->GainDecibels, sidechain->Properties, AutomationType::Volume);
         node.Taps.at(id)->SetGain(VolumeGain(value));
     }
+}
+void BusGraph::SetSendLevel(const Bank::Guid& bus, const Bank::Guid& send, float decibels, std::uint64_t scope) {
+    if (!std::isfinite(decibels)) throw FormatError("Invalid animated send level");
+    auto& node = nodes.at(key(bus, scope));
+    auto& branch = node.Sends.at(send);
+    if (branch.Level == decibels) return;
+    branch.Level = decibels;
+    applySnapshots(node);
 }
 void BusGraph::SetLevels(const Bank::Guid& bus, float decibels, float semitones, std::uint64_t scope) {
     if (!std::isfinite(decibels) || !std::isfinite(semitones)) throw FormatError("Invalid animated bus levels");

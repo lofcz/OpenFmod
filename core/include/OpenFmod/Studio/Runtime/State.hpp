@@ -41,6 +41,9 @@ public:
     float Gain{1};
     float Pitch{1};
     float Intensity{100};
+    float MaximumDistance{};
+    std::unique_ptr<PropertySet> EventProperties;
+    std::vector<std::shared_ptr<PropertySet>> EffectProperties;
     std::uint32_t Position{};
 private:
     struct CursorFrame {
@@ -60,7 +63,7 @@ private:
     void initializeMix();
     void updateMix(const AutomationInput& input, double milliseconds);
     bool mixFinished(double milliseconds) const;
-    std::map<Bank::Guid, std::unique_ptr<PropertySet>> mix;
+    std::map<std::pair<Bank::Guid, Bank::Guid>, std::unique_ptr<PropertySet>> mix;
     struct Action { std::uint64_t Tick; TimelineAction Value; };
     struct Span { std::uint64_t Tick; TimelineSpan Value; };
     std::deque<Action> actions;

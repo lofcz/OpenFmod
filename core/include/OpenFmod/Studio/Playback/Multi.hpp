@@ -14,6 +14,11 @@ public:
     bool IsPlaying() const override;
 private:
     void next(const AutomationInput& input, double milliseconds, const SoundStart& offset);
+    void spawn(const AutomationInput& input, double milliseconds, const SoundStart& offset);
+    const ScatterSettings* scatter{};
+    std::vector<std::pair<double, std::unique_ptr<IPlayback>>> voices;
+    double nextSpawn{};
+    bool emitting{};
     const Library& library;
     std::shared_ptr<const Instrument> model;
     InstrumentControls controls;

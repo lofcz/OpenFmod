@@ -6,7 +6,7 @@
 #include <variant>
 namespace OpenFmod::Audio {
 struct Graph::Bus {
-    using Processor = std::variant<std::shared_ptr<IAudioProcessor>, std::shared_ptr<IAudioTransform>>;
+    using Processor = std::variant<std::shared_ptr<IAudioProcessor>, std::shared_ptr<IAudioTransform>, std::shared_ptr<Send>>;
     Bus(std::uint32_t rate, std::uint64_t parent, Bus* parentBus, SpeakerMode layout, Mixer::Access access) : parent(parent), parentBus(parentBus), mixer(rate, layout, access), layout(layout) {}
     std::uint64_t parent;
     Bus* parentBus;
@@ -16,6 +16,8 @@ struct Graph::Bus {
     std::optional<MixMatrix> routing;
     SpeakerMode routedLayout{SpeakerMode::Stereo};
     std::vector<float> scratch;
+    std::vector<float> feedback;
+    std::size_t feedbackStart{};
     float gain{1};
     bool hasSignal{};
     float pitch{1};
@@ -136,6 +138,13 @@ void Graph::SetGain(std::uint64_t bus, float gain) {
     if (!std::isfinite(gain) || gain < 0) throw FormatError("Invalid audio bus gain");
     requireBus(bus).gain = gain;
 }
+void Graph::AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send) {
+    if (!send || (stage != ProcessingStage::BeforeFader && stage != ProcessingStage::AfterFader))
+        throw FormatError("Invalid audio bus send");
+    auto& node = requireBus(bus);
+    auto& chain = stage == ProcessingStage::BeforeFader ? node.before : node.after;
+    chain.emplace_back(std::move(send));
+}
 void Graph::AddProcessor(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioProcessor> processor) {
     if (!processor) throw FormatError("Missing audio processor");
     if (stage != ProcessingStage::BeforeFader && stage != ProcessingStage::AfterFader) {
@@ -193,6 +202,15 @@ void Graph::Render(float* stereo, std::size_t frames) {
         auto& node = *entry.second;
         node.buffer.resize(frames * SpeakerChannels(node.layout));
         node.hasSignal = node.mixer.render(node.buffer.data(), frames, false);
+        if (!node.feedback.empty()) {
+            if (!node.hasSignal) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
+            const auto used = std::min(node.buffer.size(), node.feedback.size());
+            for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.feedback[sample];
+            node.feedback.erase(node.feedback.begin(), node.feedback.begin() + used);
+            node.hasSignal = true;
+        }
+        // All feedback sends in this block mix into the same frame range.
+        node.feedbackStart = node.feedback.size();
     }
     for (auto* bus : order) {
         auto& node = *bus;
@@ -204,7 +222,28 @@ void Graph::Render(float* stereo, std::size_t frames) {
         auto layout = node.layout;
         auto process = [&](const auto& chain) {
             for (const auto& processor : chain) {
-                if (const auto stereoProcessor = std::get_if<std::shared_ptr<IAudioProcessor>>(&processor)) {
+                if (const auto route = std::get_if<std::shared_ptr<Send>>(&processor)) {
+                    auto& send = **route;
+                    if (!send.Gain) continue;
+                    auto& destination = requireBus(send.Destination);
+                    if (!send.Matrix || send.InputLayout != layout) {
+                        send.Matrix.emplace(layout, destination.layout);
+                        send.InputLayout = layout;
+                    }
+                    // A return routed back to the sending bus forms a feedback
+                    // loop. Its input is deferred by one processing block.
+                    if (destination.parentBus == &node) {
+                        const auto offset = destination.feedbackStart;
+                        destination.feedback.resize(offset + frames * SpeakerChannels(destination.layout));
+                        send.Matrix->Add(node.buffer.data(), destination.feedback.data() + offset, frames, send.Gain);
+                    } else {
+                        if (!destination.hasSignal) {
+                            std::fill(destination.buffer.begin(), destination.buffer.end(), 0.0f);
+                            destination.hasSignal = true;
+                        }
+                        send.Matrix->Add(node.buffer.data(), destination.buffer.data(), frames, send.Gain);
+                    }
+                } else if (const auto stereoProcessor = std::get_if<std::shared_ptr<IAudioProcessor>>(&processor)) {
                     if (layout != SpeakerMode::Stereo) throw FormatError("Stereo processor received a different channel layout");
                     (*stereoProcessor)->Process(node.buffer.data(), frames);
                 } else {

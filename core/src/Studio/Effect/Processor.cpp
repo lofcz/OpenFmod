@@ -14,11 +14,11 @@ EffectProcessor::Unit EffectProcessor::create(const Effect& effect, std::uint32_
             for (std::size_t band = 0; band < 5; ++band) result.Configure(band, EqualizerConfiguration(effect.Parameters, band));
             return result;
         }
-        default: throw FormatError("Unsupported effect processor: " + std::to_string(effect.Type));
+        default: return StandardEffect(effect, sampleRate);
     }
 }
 EffectProcessor::EffectProcessor(const Effect& effect, std::uint32_t sampleRate)
-    : parameters(effect.Parameters), unit(create(effect, sampleRate)) {
+    : parameters(effect.Parameters), unit(create(effect, sampleRate)), bypassed(effect.LegacyBypass) {
     if (effect.Type == 18) sidechainEnabled = CompressorSidechainEnabled(parameters);
 }
 void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames) {
@@ -33,6 +33,7 @@ void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std
         else if constexpr (std::is_same_v<TProcessor, Audio::Reverb>) processor.Configure(ReverbConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, Audio::Panner>) processor.Configure(PannerConfiguration(updated), rampFrames);
         else if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq>) processor.Configure(ThreeBandConfiguration(updated));
+        else if constexpr (std::is_same_v<TProcessor, StandardEffect>) processor.Configure(updated, rampFrames);
         else processor.Configure(index / 4, EqualizerConfiguration(updated, index / 4), rampFrames);
     }, unit);
     if (std::holds_alternative<Audio::Compressor>(unit)) sidechainEnabled = CompressorSidechainEnabled(updated);
