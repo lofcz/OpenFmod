@@ -25,7 +25,9 @@ void CheckMultiPlayback();
 void CheckPlaybackCommands();
 void CheckTimelineScan();
 void CheckEffectFollower();
+void CheckAudioGraph();
 int main() {
+    CheckAudioGraph();
     CheckCatalog();
     CheckSound();
     CheckVorbis();

@@ -10,7 +10,15 @@ struct Graph::Bus {
     Bus(std::uint32_t rate, std::uint64_t parent, Bus* parentBus, SpeakerMode layout, Mixer::Access access) : parent(parent), parentBus(parentBus), mixer(rate, layout, access), layout(layout) {}
     std::uint64_t parent;
     Bus* parentBus;
-    std::size_t children{};
+    Bus* child{};
+    Bus* sibling{};
+    // Preorder keeps every parent ahead of its inheriting children.
+    Bus* nextInBranch(Bus* root) {
+        if (child) return child;
+        for (auto* p = this; p != root; p = p->parentBus)
+            if (p->sibling) return p->sibling;
+        return nullptr;
+    }
     Mixer mixer;
     SpeakerMode layout;
     std::optional<MixMatrix> routing;
@@ -47,18 +55,21 @@ std::uint64_t Graph::AddBus(std::uint64_t parent, SpeakerMode layout) {
     node.effectivePitch = parentBus.effectivePitch;
     node.mixer.SetPitch(node.effectivePitch);
     order.insert(order.begin(), &node);
-    ++parentBus.children;
+    node.sibling = parentBus.child;
+    parentBus.child = &node;
     return id;
 }
 void Graph::RemoveBus(std::uint64_t bus) {
     const auto* node = &requireBus(bus);
     if (!bus) throw FormatError("Cannot remove the output bus");
-    if (node->children) throw FormatError("Cannot remove a bus with children");
+    if (node->child) throw FormatError("Cannot remove a bus with children");
     for (const auto& edge : dependencies) {
         if (edge.first == bus || edge.second == bus) throw FormatError("Cannot remove a bus with processing dependencies");
     }
     order.erase(std::find(order.begin(), order.end(), node));
-    --node->parentBus->children;
+    auto** link = &node->parentBus->child;
+    while (*link != node) link = &(*link)->sibling;
+    *link = node->sibling;
     buses.erase(bus);
 }
 std::vector<Graph::Bus*> Graph::resolveOrder(const std::set<std::pair<std::uint64_t, std::uint64_t>>& requested) const {
@@ -168,7 +179,7 @@ void Graph::SetPitch(std::uint64_t bus, float pitch) {
     auto& target = requireBus(bus);
     if (!std::isfinite(pitch) || pitch <= 0) throw FormatError("Invalid audio bus pitch");
     if (target.pitch == pitch) return;
-    if (!target.children) {
+    if (!target.child) {
         const auto value = pitch * (target.parentBus ? target.parentBus->effectivePitch : 1);
         if (!std::isfinite(value) || value <= 0) throw FormatError("Audio bus pitch overflow");
         target.mixer.SetPitch(value);
@@ -176,15 +187,17 @@ void Graph::SetPitch(std::uint64_t bus, float pitch) {
         target.effectivePitch = target.pendingPitch = value;
         return;
     }
-    for (const auto& [id, node] : buses) {
-        const auto inherited = node->parentBus ? node->parentBus->pendingPitch : 1;
-        const auto value = (id == bus ? pitch : node->pitch) * inherited;
+    // Validate the entire affected branch before changing any mixer.
+    for (auto* node = &target; node; node = node->nextInBranch(&target)) {
+        const auto value = node == &target
+            ? pitch * (target.parentBus ? target.parentBus->effectivePitch : 1)
+            : node->pitch * node->parentBus->pendingPitch;
         if (!std::isfinite(value) || value <= 0) throw FormatError("Audio bus pitch overflow");
         node->pendingPitch = value;
     }
     target.pitch = pitch;
-    for (auto& entry : buses) {
-        auto& node = *entry.second;
+    for (auto* current = &target; current; current = current->nextInBranch(&target)) {
+        auto& node = *current;
         if (node.effectivePitch == node.pendingPitch) continue;
         node.effectivePitch = node.pendingPitch;
         node.mixer.SetPitch(node.effectivePitch);
