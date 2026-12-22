@@ -9,12 +9,14 @@ struct WaveInstrument {
     Bank::Guid Source{};
 };
 struct ScatterSettings {
-    std::uint32_t MinimumInterval{};
-    std::uint32_t MaximumInterval{};
-    float MinimumScale{};
-    float MaximumScale{};
     std::uint32_t MaxVoices{};
-    float Probability{};
+    // 0 in most banks, 33 in one. Its meaning is unknown, so nothing uses it.
+    std::uint32_t Unknown{};
+    float MinimumIntervalSeconds{};
+    float MaximumIntervalSeconds{};
+    std::uint32_t Mode{};
+    // Percent. Automation can replace it through property 22.
+    float SpawnRate{};
     float MinimumDistance{};
     float MaximumDistance{};
 };

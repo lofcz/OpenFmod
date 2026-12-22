@@ -15,9 +15,11 @@ public:
 private:
     void next(const AutomationInput& input, double milliseconds, const SoundStart& offset);
     void spawn(const AutomationInput& input, double milliseconds, const SoundStart& offset);
+    void scatterVoices(const AutomationInput& input, double milliseconds, double elapsed, float pitch, const SoundStart& offset);
     const ScatterSettings* scatter{};
     std::vector<std::pair<double, std::unique_ptr<IPlayback>>> voices;
-    double nextSpawn{};
+    double untilSpawn{};
+    double spawnSpeed{};
     bool emitting{};
     const Library& library;
     std::shared_ptr<const Instrument> model;

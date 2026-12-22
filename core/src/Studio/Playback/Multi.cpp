@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Playback/Multi.hpp"
+#include "OpenFmod/Studio/Event/Model.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -8,7 +9,11 @@ MultiPlayback::MultiPlayback(const Library& library, const Bank::Guid& instrumen
       random(std::move(random)), cursor(std::move(cursor)), factory(std::move(factory)) {
     if (!std::holds_alternative<MultiInstrument>(model->Definition.Source) || !model->Variants) throw FormatError("Multi playback requires a playlist instrument");
     const auto& settings = std::get<MultiInstrument>(model->Definition.Source).Scatter;
-    if (settings) scatter = &*settings;
+    if (settings) {
+        scatter = &*settings;
+        const auto mode = static_cast<StealingMode>(scatter->Mode);
+        if (mode != StealingMode::Reject && mode != StealingMode::Oldest) throw FormatError("Unsupported scatter voice stealing mode");
+    }
     if (!this->random || !this->cursor || !this->factory) throw FormatError("Missing playlist playback dependency");
 }
 void MultiPlayback::next(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
@@ -25,13 +30,27 @@ void MultiPlayback::next(const AutomationInput& input, double milliseconds, cons
     childStart = milliseconds;
 }
 void MultiPlayback::spawn(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
-    // A scatter instrument runs for the duration of its timeline trigger.
-    // Already-started children can overlap until the voice limit is reached.
-    const auto span = scatter->MaximumInterval - scatter->MinimumInterval;
-    nextSpawn = milliseconds + std::max(1.0, scatter->MinimumInterval + double(random()) * span);
-    if (voices.size() >= scatter->MaxVoices || random() * 100 >= scatter->Probability) return;
+    if (voices.size() >= scatter->MaxVoices) {
+        if (static_cast<StealingMode>(scatter->Mode) != StealingMode::Oldest) return;
+        auto& [begin, oldest] = voices.front();
+        oldest->Stop(true, milliseconds - begin);
+        voices.erase(voices.begin());
+    }
     next(input, milliseconds, offset);
     voices.emplace_back(milliseconds, std::move(child));
+}
+void MultiPlayback::scatterVoices(const AutomationInput& input, double milliseconds, double elapsed, float pitch, const SoundStart& offset) {
+    // The spawn rate and pitch speed up the countdown to the next voice. They
+    // act at once: at a rate of zero it stands still, and it goes on from
+    // there when the rate rises. A full scatterer that may not steal misses
+    // its turn and draws the next interval; it does not wait for a free voice.
+    untilSpawn -= elapsed * spawnSpeed;
+    spawnSpeed = std::max(0.0f, controls.Get(22)) / 100 * pitch;
+    if (!emitting || spawnSpeed <= 0 || untilSpawn > 0) return;
+    const auto minimum = static_cast<double>(scatter->MinimumIntervalSeconds);
+    const auto maximum = static_cast<double>(scatter->MaximumIntervalSeconds);
+    untilSpawn = std::max(0.0, untilSpawn + 1000 * (minimum + random() * (maximum - minimum)));
+    spawn(input, milliseconds, offset);
 }
 void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input) {
     if (started) throw FormatError("Playlist playback has already started");
@@ -44,7 +63,7 @@ void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input)
     controls.Update(input, 0);
     if (scatter) {
         emitting = true;
-        spawn(input, 0, start);
+        scatterVoices(input, 0, 0, controls.GetPitch(input), start);
     } else next(input, 0, start);
     repeats = start.Repeats;
     started = true;
@@ -54,6 +73,7 @@ void MultiPlayback::Update(const AutomationInput& input, double milliseconds, fl
     if (!started) throw FormatError("Playlist playback has not started");
     if (!std::isfinite(milliseconds) || milliseconds < lastUpdate || !std::isfinite(parentGain) || parentGain < 0
         || !std::isfinite(parentPitch) || parentPitch < 0) throw FormatError("Invalid playlist playback update");
+    const auto elapsed = milliseconds - lastUpdate;
     lastUpdate = milliseconds;
     if (finished) return;
     controls.Update(input, milliseconds);
@@ -65,9 +85,10 @@ void MultiPlayback::Update(const AutomationInput& input, double milliseconds, fl
         voices.erase(std::remove_if(voices.begin(), voices.end(), [](const auto& voice) {
             return !voice.second->IsPlaying();
         }), voices.end());
-        if (emitting && milliseconds >= nextSpawn) spawn(input, milliseconds, {});
+        const auto pitch = parentPitch * controls.GetPitch(input);
+        scatterVoices(input, milliseconds, elapsed, pitch, {});
         for (auto& [begin, voice] : voices)
-            voice->Update(input, milliseconds - begin, parentGain * controls.GetGain(), parentPitch * controls.GetPitch(input));
+            voice->Update(input, milliseconds - begin, parentGain * controls.GetGain(), pitch);
         finished = !emitting && voices.empty();
         return;
     }

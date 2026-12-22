@@ -29,11 +29,12 @@ void Library::add(const std::shared_ptr<const Project>& project) {
             // Retain a separate comparison entry for shadowed legacy objects:
             // a conflict within either format must fail now, not during unload.
             const Entry* existing = &found->second;
-            if (project->Version == 134 && existing->Owner->Version != 134) {
-                const auto [legacy, inserted] = shadowed.emplace(key, Entry{resource, project});
+            const auto legacy = [](const Project& owner) { return owner.Version == 134 || owner.Version == 135; };
+            if (legacy(*project) && !legacy(*existing->Owner)) {
+                const auto [entry, inserted] = shadowed.emplace(key, Entry{resource, project});
                 if (inserted) return;
-                existing = &legacy->second;
-            } else if (project->Version != 134 && existing->Owner->Version == 134) {
+                existing = &entry->second;
+            } else if (!legacy(*project) && legacy(*existing->Owner)) {
                 shadowed.emplace(key, std::move(found->second));
                 found->second = Entry{resource, project};
                 return;

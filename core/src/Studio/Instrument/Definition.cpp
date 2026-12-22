@@ -15,19 +15,18 @@ InstrumentDefinition ReadInstrumentDefinition(std::string_view type, std::string
         result.Source = MultiInstrument{};
     } else if (type == "SPIB") {
         ScatterSettings scatter;
-        scatter.MinimumInterval = static_cast<std::uint32_t>(reader.Unsigned(4));
-        scatter.MaximumInterval = static_cast<std::uint32_t>(reader.Unsigned(4));
-        scatter.MinimumScale = reader.Float();
-        scatter.MaximumScale = reader.Float();
         scatter.MaxVoices = static_cast<std::uint32_t>(reader.Unsigned(4));
-        scatter.Probability = reader.Float();
+        scatter.Unknown = static_cast<std::uint32_t>(reader.Unsigned(4));
+        scatter.MinimumIntervalSeconds = reader.Float();
+        scatter.MaximumIntervalSeconds = reader.Float();
+        scatter.Mode = static_cast<std::uint32_t>(reader.Unsigned(4));
+        scatter.SpawnRate = reader.Float();
         scatter.MinimumDistance = reader.Float();
         scatter.MaximumDistance = reader.Float();
-        if (scatter.MinimumInterval > scatter.MaximumInterval || !scatter.MaxVoices ||
-            scatter.Probability < 0 || scatter.Probability > 100 ||
-            !std::isfinite(scatter.MinimumScale) || !std::isfinite(scatter.MaximumScale) ||
-            !std::isfinite(scatter.Probability) || !std::isfinite(scatter.MinimumDistance) ||
-            !std::isfinite(scatter.MaximumDistance)) throw FormatError("Invalid scatter instrument settings");
+        if (!std::isfinite(scatter.MinimumIntervalSeconds) || !std::isfinite(scatter.MaximumIntervalSeconds) ||
+            scatter.MinimumIntervalSeconds < 0 || scatter.MinimumIntervalSeconds > scatter.MaximumIntervalSeconds ||
+            !scatter.MaxVoices || !std::isfinite(scatter.SpawnRate) || scatter.SpawnRate < 0 ||
+            !std::isfinite(scatter.MinimumDistance) || !std::isfinite(scatter.MaximumDistance)) throw FormatError("Invalid scatter instrument settings");
         result.Source = MultiInstrument{scatter};
     } else if (type == "SLNB") {
         const auto duration = reader.Float();

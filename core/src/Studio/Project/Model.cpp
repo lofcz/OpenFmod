@@ -45,7 +45,8 @@ Project ReadProject(std::string bytes) {
     const auto& project = result.Structure.Require("LIST", "PROJ");
     Binary::Reader version(result.Structure.Require("FMT ").Data(data));
     result.Version = static_cast<std::uint32_t>(version.Unsigned(4));
-    const bool legacy = result.Version == 134;
+    // 135 lays every record out as 134 does.
+    const bool legacy = result.Version == 134 || result.Version == 135;
     if (!legacy && (result.Version < 139 || result.Version > 143)) throw FormatError("Unsupported project format version");
     Binary::Reader identity(project.Require("BNKI").Data(data));
     result.Id = Bank::ReadGuid(identity);
@@ -97,7 +98,7 @@ Project ReadProject(std::string bytes) {
                 auto value = ReadEffect(data, child);
                 if (legacy && value.Type == 27) {
                     if (value.Parameters.size() != 22) throw FormatError("Invalid legacy panner");
-                    // v134 stores attenuation on the panner itself. Supply
+                    // 134 and 135 store attenuation on the panner itself. Supply
                     // the later range and override slots so updates keep it.
                     value.Parameters.emplace_back(std::string{});
                     value.Parameters.emplace_back(true);

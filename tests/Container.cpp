@@ -31,6 +31,8 @@ void CheckPropertySet();
 void CheckPannerUpdates();
 void CheckOscillator();
 void CheckStreamPool();
+void CheckVersions();
+void CheckScatter();
 namespace {
 bool failed = false;
 // Run every check, so that one failure does not hide the ones after it.
@@ -82,6 +84,8 @@ int main() {
     check("EffectFollower", CheckEffectFollower);
     check("Snapshot", CheckSnapshot);
     check("Project", CheckProject);
+    check("Versions", CheckVersions);
+    check("Scatter", CheckScatter);
     check("MultiPlayback", CheckMultiPlayback);
     check("PlaybackCommands", CheckPlaybackCommands);
     check("TimelineScan", CheckTimelineScan);
