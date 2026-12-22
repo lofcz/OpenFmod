@@ -10,6 +10,7 @@ enum class PlaybackState { Stopped, Playing, Sustaining, Stopping };
 class EventInstance final : public IEventVoice, public std::enable_shared_from_this<EventInstance> {
 public:
     ~EventInstance() override;
+    EventState& GetDetails() const { return *state; }
     void Start(const SoundStart& position = {}) override;
     void Stop(bool immediate) override;
     void End(bool cutOff) override;

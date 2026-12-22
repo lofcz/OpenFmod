@@ -25,6 +25,7 @@ public:
     bool Available{true};
     std::shared_ptr<RuntimeContext> Context;
     std::shared_ptr<const PropertyModel<Event>> Model;
+    ProgrammerSoundFactory Programmer;
     std::shared_ptr<EventRouting> Routing;
     ParameterScope Parameters;
     std::shared_ptr<const AutomationBindings> Bindings;

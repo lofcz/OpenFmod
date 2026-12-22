@@ -33,6 +33,7 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
         },
         [this](const auto& child, const auto& bus) { return Context->Create(child, Routing, bus); }, *this,
         [this](const auto& name) {
+            if (Programmer) return Programmer(name);
             if (!Context->Programmer) throw FormatError("Programmer sound provider is missing");
             return Context->Programmer(name);
         });

@@ -20,6 +20,7 @@ struct RenderProfile {
 };
 class System {
 public:
+    RuntimeContext& GetContext() const { return *context; }
     explicit System(std::uint32_t sampleRate = 48000, std::uint32_t seed = 0);
     ~System();
     System(const System&) = delete;
