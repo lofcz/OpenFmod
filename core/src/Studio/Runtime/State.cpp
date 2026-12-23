@@ -57,6 +57,7 @@ void EventState::Start(const SoundStart& position) {
     automationCursor = {};
     controllerOverrides.clear();
     ending = false;
+    fading = false;
     pausedTicks = 0;
     started = updated = clockTick();
     timelineRate = 1;
@@ -104,12 +105,17 @@ void EventState::Stop(bool immediate) {
     SetPaused(false);
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     const auto tick = clockTick();
-    Instruments->Stop(immediate, localTick());
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
     if (!immediate && EventProperties) EventProperties->Release(mixMilliseconds());
     if (!immediate) for (auto& entry : mix) entry.second->Release(mixMilliseconds());
     if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
-    actions.clear();
+    // While the event's own levels fade, its timeline and instruments go on,
+    // new ones included. Without such a fade the instruments are released.
+    fading = !immediate && !mixFinished(mixMilliseconds());
+    if (!fading) {
+        Instruments->Stop(immediate, localTick());
+        actions.clear();
+    }
     State = immediate ? PlaybackState::Stopped : PlaybackState::Stopping;
     if (immediate) { Instruments.reset(); Snapshot.reset(); }
 }

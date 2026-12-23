@@ -4,9 +4,10 @@
 namespace OpenFmod::Studio {
 void EventState::Prepare(std::uint32_t ticks) {
     if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped) return;
-    // During release the linear transport still drives automation. Do not
-    // enter a new transition or schedule any more instruments after Stop.
-    if (State == PlaybackState::Stopping && !Timeline->Transitions.empty()) return;
+    // Once the instruments are released the linear transport still drives
+    // automation. Do not enter a new transition or schedule any more of them.
+    const bool released = State == PlaybackState::Stopping && !fading;
+    if (released && !Timeline->Transitions.empty()) return;
     // The master mixer's pitch includes both the event and its bus ancestors.
     // Carry fractional ticks across render blocks and changes of speed.
     if (Routing) timelineRate = Context->Buses.GetMixer(Model->Definition.MasterBus, Routing->Scope).GetPitch();
@@ -17,9 +18,9 @@ void EventState::Prepare(std::uint32_t ticks) {
     const auto begin = localTick();
     spans.clear();
     auto tick = begin;
-    Transport->Advance(ticks, Input().Parameters, [this] { return Context->Random(); }, [this, &tick](const auto& span) {
+    Transport->Advance(ticks, Input().Parameters, [this] { return Context->Random(); }, [this, &tick, released](const auto& span) {
         spans.push_back({tick, span});
-        if (State != PlaybackState::Stopping) {
+        if (!released) {
             Schedule->Process(span, scheduledActions);
             for (const auto& action : scheduledActions) actions.push_back({tick + action.Delay, action});
         }
@@ -63,6 +64,10 @@ void EventState::Update() {
     const bool audioFinished = !audioPlaying;
     const bool mayFinish = (Model->Definition.Flags & 2) == 0 || ending;
     if (State != PlaybackState::Stopping && mayFinish && audioFinished && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
+    if (fading && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) {
+        Stop(true);
+        return;
+    }
     if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {

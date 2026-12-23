@@ -92,6 +92,7 @@ private:
     std::uint32_t plannedPosition{};
     std::uint64_t plannedUntil{};
     bool ending{};
+    bool fading{};
 };
 }
 #endif

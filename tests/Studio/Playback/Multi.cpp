@@ -291,6 +291,37 @@ void CheckMultiPlayback() {
     newer->Stop(true);
     crowded.Render(heard.data(), 100);
     if (older->IsVirtual() || heard.back() != 0.5f) throw std::runtime_error("A virtual instance did not take the free place");
+    // While the bus of a stopped event fades, its instruments play on, whatever
+    // their own envelopes; the event ends with the fade.
+    auto released = ReadProject(bank());
+    const auto fade = [&](Bank::Guid owner, Bank::Guid modulator, float milliseconds) {
+        Envelope envelope{};
+        envelope.Final = -80;
+        envelope.ReleaseMilliseconds = milliseconds;
+        released.Modulators[modulator].Definition = {modulator, owner, 0, 0, envelope};
+        Property volume{};
+        volume.Id = 0;
+        volume.Modulators = {modulator};
+        return volume;
+    };
+    released.Buses.at({11}).Properties.insert_or_assign(0, fade({11}, {20}, 500));
+    released.Instruments.at({3}).Properties.insert_or_assign(0, fade({3}, {21}, 10));
+    System stopping(1000);
+    stopping.LoadBank(std::move(released));
+    stopping.SetProgrammerSoundFactory([](const auto&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, 2000};
+        pcm->Samples.assign(4000, 1);
+        return std::make_unique<Audio::PcmSource>(pcm);
+    });
+    auto stopped = stopping.CreateInstance(Bank::Guid{5});
+    stopped->Start();
+    stopping.Render(heard.data(), 100);
+    stopped->Stop(false);
+    stopping.Render(heard.data(), 100);
+    if (stopped->GetState() != PlaybackState::Stopping || heard.back() < 0.1f || heard.back() > 0.9f) throw std::runtime_error("A fading event released its instruments");
+    for (unsigned block = 0; block < 5; ++block) stopping.Render(heard.data(), 100);
+    if (stopped->IsPlaying()) throw std::runtime_error("An event outlived its fade");
     System cooling(1000);
     cooling.LoadBank(bank(0, false, 4, 2, 0.01f));
     auto coolingFirst = cooling.CreateInstance(Bank::Guid{4});
