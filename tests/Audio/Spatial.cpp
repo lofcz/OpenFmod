@@ -1,9 +1,13 @@
 #include "OpenFmod/Audio/Spatial/Projection.hpp"
 #include "OpenFmod/Audio/Spatial/Layout.hpp"
 #include "OpenFmod/Audio/Spatial/Speakers.hpp"
+#include "OpenFmod/Audio/Spatial/MixMatrix.hpp"
 #include "OpenFmod/Audio/Spatial/Panner.hpp"
+#include <array>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 void CheckSpatial() {
     using namespace OpenFmod::Audio;
     PlanarPanner panner({4, {{0, -45}, {1, 45}, {2, -135}, {3, 135}}, {}});
@@ -35,6 +39,92 @@ void CheckSpatial() {
             }
             if (std::abs(power - 1) > 0.000001f) throw std::runtime_error("Rotated stereo source changed power");
         }
+    }
+    // FMOD 2.01.05, one speaker at a time: for each input channel, how much of
+    // it arrives in each output channel.
+    const std::pair<std::pair<std::size_t, std::size_t>, std::vector<float>> conversions[]{
+        {{1, 2}, {0.7071f, 0.7071f}},
+        {{1, 4}, {0.7071f, 0.7071f, 0, 0}},
+        {{1, 5}, {0.7071f, 0.7071f, 0, 0, 0}},
+        {{1, 6}, {0.7071f, 0.7071f, 0, 0, 0, 0}},
+        {{1, 8}, {0.7071f, 0.7071f, 0, 0, 0, 0, 0, 0}},
+        {{2, 1}, {0.7071068f, 0.7071068f}},
+        {{2, 4}, {1, 0, 0, 0, 0, 1, 0, 0}},
+        {{2, 5}, {1, 0, 0, 0, 0, 0, 1, 0, 0, 0}},
+        {{2, 6}, {1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}},
+        {{2, 8}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}},
+        {{4, 1}, {0.5f, 0.5f, 0.5f, 0.5f}},
+        {{4, 2}, {1, 0, 0, 1, 0.7071f, 0, 0, 0.7071f}},
+        {{4, 5}, {0.9616f, 0, 0, 0.2746f, 0, 0, 0.9616f, 0, 0, 0.2746f, 0, 0, 0, 0.9603f, 0.4226f, 0, 0, 0, 0.4226f, 0.9603f}},
+        {{4, 6}, {0.9616f, 0, 0, 0, 0.2746f, 0, 0, 0.9616f, 0, 0, 0, 0.2746f, 0, 0, 0, 0, 0.9603f, 0.4226f, 0, 0, 0, 0, 0.4226f, 0.9603f}},
+        {{4, 8}, {0.9391f, 0, 0, 0, 0.3437f, 0, 0, 0, 0, 0.9391f, 0, 0, 0, 0.3437f, 0, 0, 0, 0, 0, 0, 0.3437f, 0, 0.9391f, 0, 0, 0, 0, 0, 0, 0.3437f, 0, 0.9391f}},
+        {{5, 1}, {0.4472136f, 0.4472136f, 0.4472136f, 0.4472136f, 0.4472136f}},
+        {{5, 2}, {1, 0, 0, 1, 0.7071f, 0.7071f, 0.7071f, 0, 0, 0.7071f}},
+        {{5, 4}, {1, 0, 0, 0, 0, 1, 0, 0, 0.7071f, 0.7071f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}},
+        {{5, 6}, {1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1}},
+        {{5, 8}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.8828f, 0, 0.4697f, 0, 0, 0, 0, 0, 0, 0.8828f, 0, 0.4697f}},
+        {{6, 1}, {0.4472136f, 0.4472136f, 0.4472136f, 0, 0.4472136f, 0.4472136f}},
+        {{6, 2}, {1, 0, 0, 1, 0.7071f, 0.7071f, 0, 0, 0.7071f, 0, 0, 0.7071f}},
+        {{6, 4}, {1, 0, 0, 0, 0, 1, 0, 0, 0.7071f, 0.7071f, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}},
+        {{6, 5}, {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1}},
+        {{6, 8}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.8828f, 0, 0.4697f, 0, 0, 0, 0, 0, 0, 0.8828f, 0, 0.4697f}},
+        {{8, 1}, {0.3779645f, 0.3779645f, 0.3779645f, 0, 0.3779645f, 0.3779645f, 0.3779645f, 0.3779645f}},
+        {{8, 2}, {1, 0, 0, 1, 0.7071f, 0.7071f, 0, 0, 0.7071f, 0, 0, 0.7071f, 0.596f, 0, 0, 0.596f}},
+        {{8, 4}, {0.9659f, 0.2588f, 0, 0, 0.2588f, 0.9659f, 0, 0, 0.7071f, 0.7071f, 0, 0, 0, 0, 0, 0, 0.7071f, 0, 0.7071f, 0, 0, 0.7071f, 0, 0.7071f, 0, 0, 0.9659f, 0.2588f, 0, 0, 0.2588f, 0.9659f}},
+        {{8, 5}, {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0.3673f, 0, 0, 0.93f, 0, 0, 0.3673f, 0, 0, 0.93f, 0, 0, 0, 0.7f, 0.46f, 0, 0, 0, 0.46f, 0.7f}},
+        {{8, 6}, {1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0.3673f, 0, 0, 0, 0.93f, 0, 0, 0.3673f, 0, 0, 0, 0.93f, 0, 0, 0, 0, 0.7f, 0.46f, 0, 0, 0, 0, 0.46f, 0.7f}},
+    };
+    for (const auto& [channels, gains] : conversions) {
+        const MixMatrix matrix(SpeakerLayout(channels.first), SpeakerLayout(channels.second));
+        for (std::size_t index = 0; index < gains.size(); ++index)
+            if (std::abs(matrix.Get(index / channels.second, index % channels.second) - gains[index]) > 0.000001f) throw std::runtime_error("Wrong conversion between speaker layouts");
+    }
+    // The same panner of FMOD 2.01.05 in each layout, mixed down to stereo.
+    struct Measured { SpeakerMode Layout; float Direction, Extent; std::array<float, 2> Mono; std::array<float, 4> Stereo; };
+    const Measured measured[]{
+        {SpeakerMode::Stereo, 0, 0, {0.7071067f, 0.7071068f}, {0.7071067f, 0.7071068f, 0.7071067f, 0.7071068f}},
+        {SpeakerMode::Stereo, 0, 360, {0.7071067f, 0.7071068f}, {0.94972f, 0.3131005f, 0.3131004f, 0.94972f}},
+        {SpeakerMode::Stereo, 0, 180, {0.7071067f, 0.7071068f}, {0.94972f, 0.3131004f, 0.3131003f, 0.94972f}},
+        {SpeakerMode::Stereo, 60, 0, {0.1260043f, 0.9920297f}, {0.1260043f, 0.9920297f, 0.1260043f, 0.9920297f}},
+        {SpeakerMode::Stereo, 60, 90, {0.2000822f, 0.9797791f}, {0.2861778f, 0.9581766f, 0.095147f, 0.9954633f}},
+        {SpeakerMode::Stereo, -120, 30, {0.990884f, 0.1347179f}, {0.9939861f, 0.1095065f, 0.9875799f, 0.1571179f}},
+        {SpeakerMode::Quad, 0, 0, {0.7071068f, 0.7071068f}, {0.7071068f, 0.7071068f, 0.7071068f, 0.7071068f}},
+        {SpeakerMode::Quad, 0, 360, {0.85355f, 0.85355f}, {1.191251f, 0.194976f, 0.194976f, 1.191251f}},
+        {SpeakerMode::Quad, 0, 180, {0.7785829f, 0.7785829f}, {1.100224f, 0.1987568f, 0.1987568f, 1.100224f}},
+        {SpeakerMode::Quad, 60, 0, {0, 1.148937f}, {0, 1.148937f, 0, 1.148937f}},
+        {SpeakerMode::Quad, 60, 90, {0.0895891f, 1.178653f}, {0.2222209f, 1.080423f, 0, 1.194475f}},
+        {SpeakerMode::Quad, -120, 30, {0.9418251f, 0}, {0.9750792f, 0, 0.8616011f, 0}},
+        {SpeakerMode::Surround, 0, 0, {0.7071f, 0.7071f}, {0.7071f, 0.7071f, 0.7071f, 0.7071f}},
+        {SpeakerMode::Surround, 0, 360, {1.079663f, 1.079663f}, {1.383886f, 0.3464603f, 0.3464603f, 1.383886f}},
+        {SpeakerMode::Surround, 0, 180, {1.080573f, 1.080573f}, {1.357431f, 0.3193893f, 0.3193893f, 1.357431f}},
+        {SpeakerMode::Surround, 60, 0, {0, 1.223893f}, {0, 1.223893f, 0, 1.223893f}},
+        {SpeakerMode::Surround, 60, 90, {0.0853528f, 1.291948f}, {0.1609915f, 1.237113f, 0, 1.216233f}},
+        {SpeakerMode::Surround, -120, 30, {0.7049423f, 0.1388259f}, {0.6962727f, 0.1232668f, 0.6966095f, 0.1834566f}},
+        {SpeakerMode::Surround51, 0, 0, {0.7071f, 0.7071f}, {0.7071f, 0.7071f, 0.7071f, 0.7071f}},
+        {SpeakerMode::Surround51, 0, 360, {1.079663f, 1.079663f}, {1.383886f, 0.3464603f, 0.3464603f, 1.383886f}},
+        {SpeakerMode::Surround51, 0, 180, {1.080573f, 1.080573f}, {1.357431f, 0.3193893f, 0.3193893f, 1.357431f}},
+        {SpeakerMode::Surround51, 60, 0, {0, 1.223893f}, {0, 1.223893f, 0, 1.223893f}},
+        {SpeakerMode::Surround51, 60, 90, {0.0853528f, 1.291948f}, {0.1609915f, 1.237113f, 0, 1.216233f}},
+        {SpeakerMode::Surround51, -120, 30, {0.7049423f, 0.1388259f}, {0.6962727f, 0.1232668f, 0.6966095f, 0.1834566f}},
+        {SpeakerMode::Surround71, 0, 0, {0.7071f, 0.7071f}, {0.7071f, 0.7071f, 0.7071f, 0.7071f}},
+        {SpeakerMode::Surround71, 0, 360, {1.137749f, 1.137749f}, {1.486703f, 0.2477202f, 0.2477202f, 1.486703f}},
+        {SpeakerMode::Surround71, 0, 180, {1.101464f, 1.101464f}, {1.393841f, 0.2886723f, 0.2886723f, 1.393841f}},
+        {SpeakerMode::Surround71, 60, 0, {0, 1.207102f}, {0, 1.207102f, 0, 1.207102f}},
+        {SpeakerMode::Surround71, 60, 90, {0.0747612f, 1.305541f}, {0.1509594f, 1.272473f, 0, 1.130847f}},
+        {SpeakerMode::Surround71, -120, 30, {0.9214308f, 0}, {0.9247314f, 0, 0.895192f, 0}},
+    };
+    for (const auto& row : measured) {
+        PannerSettings flat;
+        flat.Mode = 2;
+        flat.Discrete = false;
+        flat.Layout = row.Layout;
+        flat.Direction = row.Direction;
+        flat.Extent = row.Extent;
+        flat.SpatialBlend = 0;
+        const auto mono = MonoPannerMatrix(flat);
+        const auto stereo = PannerMatrix(flat);
+        for (std::size_t index = 0; index < 2; ++index) if (std::abs(mono[index] - row.Mono[index]) > 0.0001f) throw std::runtime_error("Wrong mono panner gain");
+        for (std::size_t index = 0; index < 4; ++index) if (std::abs(stereo[index] - row.Stereo[index]) > 0.0001f) throw std::runtime_error("Wrong stereo panner gain");
     }
     PannerSettings settings;
     settings.Mode = 2;

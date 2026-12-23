@@ -10,7 +10,6 @@ public:
     std::size_t GetChannels() const;
     std::vector<float> Project(float direction, float extent, bool normalized = true) const;
     std::vector<float> ProjectStereo(float direction, float extent, float rotation) const;
-    std::vector<float> StereoDownmix() const;
 private:
     std::vector<float> projectArc(float begin, float end, float direction, float scale) const;
     SpeakerMode mode;

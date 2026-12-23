@@ -42,11 +42,6 @@ std::vector<float> Speakers::Project(float direction, float extent, bool normali
     const auto gains = StereoProjection(direction, extent);
     return {gains[0], gains[1]};
 }
-std::vector<float> Speakers::StereoDownmix() const {
-    if (planar) return planar->StereoDownmix();
-    if (mode == SpeakerMode::Mono) return {0.70710677f, 0.70710677f};
-    return {1, 0, 0, 1};
-}
 std::vector<float> Speakers::projectArc(float begin, float end, float direction, float scale) const {
     std::vector<float> result(channels);
     for (int turn = -1; turn <= 1; ++turn) {

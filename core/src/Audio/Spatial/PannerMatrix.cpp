@@ -1,3 +1,4 @@
+#include "OpenFmod/Audio/Spatial/MixMatrix.hpp"
 #include "OpenFmod/Audio/Spatial/Panner.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <algorithm>
@@ -97,13 +98,13 @@ std::array<float, 4> PannerMatrix(const PannerSettings& settings) {
         const auto low = settings.LowFrequencyDecibels <= -80 ? 0 : std::pow(10.0f, settings.LowFrequencyDecibels * 0.05f);
         matrix[3] = matrix[channels + 3] = low * 0.70710677f;
     }
-    const auto downmix = speakers.StereoDownmix();
+    const MixMatrix downmix(settings.Layout, SpeakerMode::Stereo);
     std::array<float, 4> result{};
     for (std::size_t input = 0; input < 2; ++input) {
         for (std::size_t output = 0; output < 2; ++output) {
             for (std::size_t channel = 0; channel < channels; ++channel) {
                 if (!enabled(settings, channel)) continue;
-                result[input * 2 + output] += matrix[input * channels + channel] * downmix[output * channels + channel];
+                result[input * 2 + output] += matrix[input * channels + channel] * downmix.Get(channel, output);
             }
         }
     }
@@ -143,10 +144,10 @@ std::array<float, 2> MonoPannerMatrix(const PannerSettings& settings) {
         add(matrix, spatial, gain);
     }
     if (channels >= 6 && settings.LowFrequencyUpmix) matrix[3] = settings.LowFrequencyDecibels <= -80 ? 0 : std::pow(10.0f, settings.LowFrequencyDecibels * 0.05f);
-    const auto downmix = speakers.StereoDownmix();
+    const MixMatrix downmix(settings.Layout, SpeakerMode::Stereo);
     std::array<float, 2> result{};
     for (std::size_t output = 0; output < 2; ++output) for (std::size_t channel = 0; channel < channels; ++channel) {
-        if (enabled(settings, channel)) result[output] += matrix[channel] * downmix[output * channels + channel];
+        if (enabled(settings, channel)) result[output] += matrix[channel] * downmix.Get(channel, output);
     }
     return result;
 }

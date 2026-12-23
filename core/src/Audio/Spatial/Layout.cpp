@@ -78,14 +78,4 @@ std::vector<float> PlanarPanner::Project(float directionDegrees, float extentDeg
     if (normalized) normalize(result);
     return result;
 }
-std::vector<float> PlanarPanner::StereoDownmix() const {
-    auto result = Project(-90, 180);
-    const auto right = Project(90, 180);
-    result.insert(result.end(), right.begin(), right.end());
-    if (layout.LowFrequency) {
-        result[*layout.LowFrequency] = 0.70710677f;
-        result[layout.Channels + *layout.LowFrequency] = 0.70710677f;
-    }
-    return result;
-}
 }

@@ -53,7 +53,7 @@ void CheckMixer() {
         stereo.Play(std::make_unique<PcmSource>(impulse));
         std::array<float, 2> output{};
         stereo.Render(output.data(), 1);
-        if (std::abs(output[0] - 0.72000295f) > 0.000001f || output[1] != 0) throw std::runtime_error("Surround front channel was not downmixed");
+        if (output[0] != 1 || output[1] != 0) throw std::runtime_error("Surround front channel was not downmixed");
         auto mono = std::make_shared<PcmData>();
         mono->Layout = {48000, 1, 1};
         mono->Samples = {1};
@@ -62,7 +62,7 @@ void CheckMixer() {
         std::array<float, 6> expanded{};
         surround.Render(expanded.data(), 1);
         for (std::size_t channel = 0; channel < expanded.size(); ++channel) {
-            if (std::abs(expanded[channel] - (channel == 3 ? 0 : 0.4472136f)) > 0.000001f) throw std::runtime_error("Mono surround projection changed channel power");
+            if (std::abs(expanded[channel] - (channel < 2 ? 0.7071f : 0)) > 0.000001f) throw std::runtime_error("Mono voice left the front pair");
         }
     }
     using namespace OpenFmod::Audio;
@@ -121,7 +121,7 @@ void CheckMixer() {
         routed.GetMixer(stereo).Play(std::make_unique<PcmSource>(signal));
         std::array<float, 2> output{};
         routed.Render(output.data(), 1);
-        if (std::abs(output[0] - 0.72000295f) > 0.000001f || output[1] != 0) throw std::runtime_error("Bus routing collapsed intermediate surround channels");
+        if (output[0] != 1 || output[1] != 0) throw std::runtime_error("A stereo signal changed on its way through a surround bus");
         routed.AddProcessor(surround, ProcessingStage::BeforeFader, std::make_shared<Offset>());
         bool rejected = false;
         try { routed.Render(output.data(), 1); }
