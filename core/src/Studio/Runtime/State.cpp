@@ -14,6 +14,7 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
     BankId = Context->Resources.GetOwner<PropertyModel<Event>>(event)->Id;
     const auto& definition = Model->Definition;
     MaximumDistance = definition.MaximumDistance;
+    nested = parent || input;
     if (definition.MasterBus != Bank::Guid{}) {
         using Clock = std::chrono::steady_clock;
         const auto started = profile ? Clock::now() : Clock::time_point{};
@@ -58,10 +59,12 @@ void EventState::Start(const SoundStart& position) {
     controllerOverrides.clear();
     ending = false;
     fading = false;
+    jump.reset();
     pausedTicks = 0;
     started = updated = clockTick();
     timelineRate = 1;
-    elapsed = 0;
+    elapsed = heldElapsed = 0;
+    heldUntil = started + (nested ? 0 : Context->GetStartDelay(Model->Definition.Id));
     plannedUntil = started;
     const auto offset = static_cast<double>(position.OffsetTicks) + static_cast<double>(duration) * position.OffsetPercent / 100;
     if (offset > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline offset overflow");
@@ -90,6 +93,20 @@ void EventState::Start(const SoundStart& position) {
     State = PlaybackState::Playing;
     std::size_t index = 0;
     for (const auto& instrument : Model->Definition.Instruments) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
+    Update();
+}
+void EventState::Seek(std::uint32_t ticks) {
+    SoundStart position;
+    position.OffsetTicks = ticks;
+    const auto due = jump && jump->Tick <= clockTick();
+    const auto delay = nested || due ? 0 : Context->GetStartDelay(Model->Definition.Id);
+    if (delay && !held()) {
+        jump = Jump{clockTick() + delay, ticks};
+        return;
+    }
+    const auto wait = held() ? heldUntil - clockTick() : 0;
+    Start(position);
+    heldUntil = clockTick() + wait;
     Update();
 }
 void EventState::SetPaused(bool value) {

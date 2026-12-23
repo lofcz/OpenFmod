@@ -39,6 +39,9 @@ public:
     std::shared_ptr<EventInstance> CreateInstance(const Bank::Guid& event, EventCreationProfile* profile = nullptr);
     void SetBusVolume(const Bank::Guid& bus, float volume);
     void SetParameter(const Bank::Guid& parameter, float value, bool immediate = false);
+    // FMOD's DSP buffer length, 1024 frames unless set. Many events sound two
+    // blocks after their start and streaming ones 8192 frames; 0 turns it off.
+    void SetMixBlock(std::uint32_t frames);
     void SetProgrammerSoundFactory(ProgrammerSoundFactory factory);
     void Render(float* stereo, std::size_t frames, RenderProfile* profile = nullptr);
     void StopAll(bool immediate = true);

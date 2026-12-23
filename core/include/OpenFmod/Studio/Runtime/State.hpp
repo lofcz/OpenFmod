@@ -17,6 +17,7 @@ public:
     bool MixPrepared{};
     void SetPaused(bool value);
     void SetVirtual(bool value);
+    void Seek(std::uint32_t ticks);
     bool Virtual{};
     void End(bool cutOff);
     void Prepare(std::uint32_t ticks);
@@ -57,6 +58,13 @@ private:
     std::optional<std::uint64_t> pausedAt;
     std::uint64_t pausedTicks{};
     std::uint64_t clockTick() const { return Context->Clock.GetTick() - pausedTicks; }
+    // Until then only the levels of the event run, not its timeline.
+    std::uint64_t heldUntil{};
+    double heldElapsed{};
+    struct Jump { std::uint64_t Tick; std::uint32_t Position; };
+    std::optional<Jump> jump;
+    bool nested{};
+    bool held() const { return clockTick() < heldUntil; }
     double timelineRate{1};
     double elapsed{};
     std::uint64_t localTick() const { return started + static_cast<std::uint64_t>(elapsed); }
@@ -77,7 +85,7 @@ private:
     void initializeMix();
     // Envelopes and oscillators of the event run with its timeline, so its
     // pitch speeds them up.
-    double mixMilliseconds() const { return (elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
+    double mixMilliseconds() const { return (heldElapsed + elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
     void updateMix(const AutomationInput& input, double milliseconds);
     bool mixFinished(double milliseconds) const;
     std::map<std::pair<Bank::Guid, Bank::Guid>, std::unique_ptr<PropertySet>> mix;

@@ -1,6 +1,8 @@
 #include "OpenFmod/Studio/Event/Inspection.hpp"
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
+#include <algorithm>
 #include <set>
+#include <vector>
 namespace OpenFmod::Studio {
 namespace {
 class Inspection {
@@ -65,4 +67,36 @@ private:
 };
 }
 bool IsEventOneshot(const Library& library, const Bank::Guid& event) { return Inspection(library).EventOneshot(event); }
+std::uint32_t EventScheduling(const Library& library, const Bank::Guid& event) {
+    std::uint32_t result = 0;
+    std::set<Bank::Guid> seen;
+    std::vector<Bank::Guid> events{event}, instruments;
+    while (!events.empty() || !instruments.empty()) {
+        if (!instruments.empty()) {
+            const auto id = instruments.back();
+            instruments.pop_back();
+            if (!seen.insert(id).second) continue;
+            const auto& model = library.Require<Instrument>(id);
+            if (const auto* nested = std::get_if<EventInstrument>(&model.Definition.Source)) events.push_back(nested->Event);
+            if (model.Variants) for (const auto& entry : model.Variants->Entries) instruments.push_back(entry.Id);
+            continue;
+        }
+        const auto id = events.back();
+        events.pop_back();
+        if (!seen.insert(id).second) continue;
+        const auto& model = library.Require<PropertyModel<Event>>(id).Definition;
+        result = std::max(result, model.SchedulingMode);
+        instruments.insert(instruments.end(), model.Instruments.begin(), model.Instruments.end());
+        for (const auto& layout : model.ParameterLayouts) {
+            const auto& list = library.Require<ParameterLayout>(layout).Instruments;
+            instruments.insert(instruments.end(), list.begin(), list.end());
+        }
+        if (model.Timeline == Bank::Guid{}) continue;
+        const auto& timeline = library.Require<TimelineResource>(model.Timeline);
+        const auto add = [&](const auto& schedule) { for (const auto& entry : schedule) instruments.push_back(entry.Instrument); };
+        add(timeline.Definition.Triggered);
+        add(timeline.Definition.TimeLocked);
+    }
+    return result;
+}
 }

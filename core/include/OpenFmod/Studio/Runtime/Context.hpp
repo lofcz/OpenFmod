@@ -27,6 +27,8 @@ public:
     void Render(float* stereo, std::size_t frames, RenderProfile* profile);
     float Random();
     bool IsOneshot(const Bank::Guid& event);
+    // Clock ticks between a start and the first sound of an event.
+    std::uint64_t GetStartDelay(const Bank::Guid& event);
     std::shared_ptr<const AutomationBindings> GetAutomationBindings(const Event& event);
     std::uint32_t GetTimelineDuration(const Bank::Guid& id, const TimelineResource& timeline);
     Library Resources;
@@ -38,11 +40,13 @@ public:
     std::function<void(const Bank::Guid&, const char*)> EventError;
     TimelineClock Clock;
     std::uint32_t SampleRate;
+    std::uint32_t MixBlock{1024};
     std::vector<std::function<void()>> Commands;
     std::vector<std::weak_ptr<EventInstance>> Events;
 private:
     std::mt19937 generator;
     std::map<Bank::Guid, bool> oneshotEvents;
+    std::map<Bank::Guid, std::uint32_t> schedulingModes;
     std::map<Bank::Guid, std::shared_ptr<const AutomationBindings>> automationBindings;
     std::map<Bank::Guid, std::uint32_t> timelineDurations;
     std::uint64_t inspectionRevision{};

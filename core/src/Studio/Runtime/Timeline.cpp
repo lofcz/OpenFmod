@@ -1,9 +1,15 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
 void EventState::Prepare(std::uint32_t ticks) {
     if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped) return;
+    if (held()) {
+        const auto wait = heldUntil - clockTick();
+        if (wait >= ticks) return;
+        ticks -= static_cast<std::uint32_t>(wait);
+    }
     // Once the instruments are released the linear transport still drives
     // automation. Do not enter a new transition or schedule any more of them.
     const bool released = State == PlaybackState::Stopping && !fading;
@@ -33,7 +39,9 @@ void EventState::Update() {
     if (pausedAt || State == PlaybackState::Stopped) return;
     const auto clock = clockTick();
     const auto delta = clock - updated;
-    elapsed += delta * timelineRate;
+    const auto waited = std::min(delta, heldUntil > updated ? heldUntil - updated : 0);
+    heldElapsed += waited * timelineRate;
+    elapsed += (delta - waited) * timelineRate;
     updated = clock;
     const auto now = localTick();
     // Seek speeds and snapshots still use elapsed unpaused real time.
@@ -48,9 +56,15 @@ void EventState::Update() {
         Position = cursor->Position + (cursor->Advancing ? static_cast<std::uint32_t>(now - span.Tick) : 0);
         break;
     }
+    if (jump && clock >= jump->Tick) return Seek(jump->Position);
     updateCursors(now);
     const auto input = Input();
     updateMix(input, mixMilliseconds());
+    if (held()) {
+        if (Snapshot) Snapshot->Update(input, milliseconds);
+        if (State == PlaybackState::Stopping && mixFinished(mixMilliseconds())) Stop(true);
+        return;
+    }
     auto audioPlaying = Instruments->Update(input, now);
     while (!actions.empty() && actions.front().Tick <= now) {
         const auto action = actions.front().Value;
@@ -72,15 +86,19 @@ void EventState::Update() {
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (pausedAt || State == PlaybackState::Stopped) return {};
+    if (held()) return Context->Clock.GetTick() + heldUntil - clockTick();
     auto result = Instruments->NextStart();
     if (!actions.empty() && (!result || actions.front().Tick < *result)) result = actions.front().Tick;
     // Instrument and timeline action times are local to this event. The
     // scheduler compares boundaries from all events on the global clock.
-    if (!result) return {};
+    std::optional<std::uint64_t> next;
+    if (jump) next = Context->Clock.GetTick() + jump->Tick - clockTick();
+    if (!result) return next;
     if (*result <= localTick()) return Context->Clock.GetTick();
     const auto wait = std::ceil((static_cast<double>(*result - started) - elapsed) / timelineRate);
-    if (wait >= static_cast<double>(std::numeric_limits<std::uint64_t>::max() - Context->Clock.GetTick())) return {};
-    return Context->Clock.GetTick() + static_cast<std::uint64_t>(wait);
+    if (wait >= static_cast<double>(std::numeric_limits<std::uint64_t>::max() - Context->Clock.GetTick())) return next;
+    const auto start = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait);
+    return next ? std::min(*next, start) : start;
 }
 void EventState::StartEvent(const Bank::Guid& event) {
     auto context = Context;

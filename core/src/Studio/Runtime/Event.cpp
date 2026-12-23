@@ -11,6 +11,9 @@ void EventInstance::Start(const SoundStart& position) {
     state->Start(position);
     state->Context->Retain(shared_from_this());
 }
+void EventInstance::Seek(std::uint32_t ticks) {
+    if (IsPlaying()) state->Seek(ticks);
+}
 void EventInstance::Stop(bool immediate) { state->Stop(immediate); }
 void EventInstance::End(bool cutOff) { state->End(cutOff); }
 bool EventInstance::IsPlaying() const { return state->State != PlaybackState::Stopped; }

@@ -12,6 +12,8 @@ public:
     ~EventInstance() override;
     EventState& GetDetails() const { return *state; }
     void Start(const SoundStart& position = {}) override;
+    // Moves a playing event. It plays on where it is for the delay of a start.
+    void Seek(std::uint32_t ticks);
     void Stop(bool immediate) override;
     void End(bool cutOff) override;
     bool IsPlaying() const override;

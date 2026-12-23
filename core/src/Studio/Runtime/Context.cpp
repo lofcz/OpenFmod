@@ -13,6 +13,7 @@ void RuntimeContext::refreshInspectionCache() {
     const auto revision = Resources.GetRevision();
     if (inspectionRevision == revision) return;
     oneshotEvents.clear();
+    schedulingModes.clear();
     automationBindings.clear();
     timelineDurations.clear();
     inspectionRevision = revision;
@@ -26,6 +27,14 @@ bool RuntimeContext::IsOneshot(const Bank::Guid& event) {
     refreshInspectionCache();
     if (const auto found = oneshotEvents.find(event); found != oneshotEvents.end()) return found->second;
     return oneshotEvents.emplace(event, IsEventOneshot(Resources, event)).first->second;
+}
+std::uint64_t RuntimeContext::GetStartDelay(const Bank::Guid& event) {
+    refreshInspectionCache();
+    auto found = schedulingModes.find(event);
+    if (found == schedulingModes.end()) found = schedulingModes.emplace(event, EventScheduling(Resources, event)).first;
+    if (!MixBlock || !found->second) return 0;
+    const std::uint64_t frames = found->second == 1 ? 2 * MixBlock : 8192;
+    return frames * 48000 / SampleRate;
 }
 std::uint32_t RuntimeContext::GetTimelineDuration(const Bank::Guid& id, const TimelineResource& timeline) {
     refreshInspectionCache();

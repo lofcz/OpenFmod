@@ -322,6 +322,46 @@ void CheckMultiPlayback() {
     if (stopped->GetState() != PlaybackState::Stopping || heard.back() < 0.1f || heard.back() > 0.9f) throw std::runtime_error("A fading event released its instruments");
     for (unsigned block = 0; block < 5; ++block) stopping.Render(heard.data(), 100);
     if (stopped->IsPlaying()) throw std::runtime_error("An event outlived its fade");
+    // How long an event waits before it sounds depends on its scheduling mode:
+    // not at all, two mix blocks, or 8192 frames.
+    for (const auto& [mode, delay] : {std::pair{0u, 0u}, {1u, 20u}, {2u, 8192u}}) {
+        auto project = ReadProject(bank());
+        project.Events.at({5}).Definition.SchedulingMode = mode;
+        System delayed(1000);
+        delayed.SetMixBlock(10);
+        delayed.LoadBank(std::move(project));
+        delayed.SetProgrammerSoundFactory([](const auto&) {
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 100};
+            pcm->Samples.assign(200, 1);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+        auto waiting = delayed.CreateInstance(Bank::Guid{5});
+        std::array<float, 2> frame{};
+        const auto silent = [&] {
+            unsigned count = 0;
+            while (waiting->IsPlaying() && count < 9000) {
+                delayed.Render(frame.data(), 1);
+                if (frame[0] != 0) break;
+                ++count;
+            }
+            return count;
+        };
+        // The first frame of a clip fades in from zero.
+        waiting->Start();
+        if (silent() != delay + 1) throw std::runtime_error("Event did not wait for its scheduling mode");
+        // A seek waits as long, and the event plays on until then: 100 frames.
+        if (mode < 2) {
+            waiting->Seek(0);
+            std::vector<float> through(2 * (delay + 90));
+            delayed.Render(through.data(), delay + 90);
+            if (through[2 * delay] != 0 || through.back() != 1 || (delay && through[2 * delay - 2] == 0)) throw std::runtime_error("A seek did not wait like a start");
+        }
+        waiting->Start();
+        waiting->Stop(false);
+        delayed.Render(frame.data(), 1);
+        if (waiting->IsPlaying()) throw std::runtime_error("A waiting event outlived its stop");
+    }
     System cooling(1000);
     cooling.LoadBank(bank(0, false, 4, 2, 0.01f));
     auto coolingFirst = cooling.CreateInstance(Bank::Guid{4});
