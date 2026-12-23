@@ -63,8 +63,8 @@ void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input)
     controls.Update(input, 0);
     if (scatter) {
         emitting = true;
-        scatterVoices(input, 0, 0, controls.GetPitch(input), start);
-    } else next(input, 0, start);
+        scatterVoices(input, 0, 0, controls.GetPitch(input), controls.Begin(start));
+    } else next(input, 0, controls.Begin(start));
     repeats = start.Repeats;
     started = true;
     Update(input, 0);

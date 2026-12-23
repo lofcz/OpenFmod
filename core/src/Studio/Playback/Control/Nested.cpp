@@ -38,7 +38,7 @@ void NestedPlayback::Start(const SoundStart& start, const AutomationInput& input
     if (start.Repeats < -1 || !std::isfinite(start.OffsetPercent) || start.OffsetPercent < 0 || start.OffsetPercent > 100) throw FormatError("Invalid nested event start position");
     controls.Update(input, 0);
     apply(input, 1, 1);
-    child->Start(start);
+    child->Start(controls.Begin(start));
     started = true;
 }
 void NestedPlayback::Update(const AutomationInput& input, double milliseconds, float parentGain, float parentPitch) {

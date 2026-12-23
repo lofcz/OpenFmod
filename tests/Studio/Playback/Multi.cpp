@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include "OpenFmod/Audio/PcmSource.hpp"
 namespace {
-std::string instrument(unsigned char id, bool multi, unsigned mode, bool empty, bool programmer = false, bool onEnd = false) {
+std::string instrument(unsigned char id, bool multi, unsigned mode, bool empty, bool programmer = false, bool onEnd = false, float begin = 0) {
     using namespace TestData;
     std::string settings(80, '\0');
     std::string probability;
@@ -22,6 +22,9 @@ std::string instrument(unsigned char id, bool multi, unsigned mode, bool empty, 
     settings.append(24, '\0');
     if (id != 2) settings[86] = 11;
     settings.append(16, '\0');
+    std::string share;
+    AppendFloat(share, begin);
+    settings.replace(118, 4, share);
     Append(settings, onEnd ? 4 : 0, 4);
     if (onEnd) Append(settings, 3, 4);
     std::string identity(16, '\0');
@@ -71,16 +74,16 @@ std::string event(unsigned char id, unsigned char source, unsigned maximum, unsi
     AppendFloat(bytes, 0);
     return Chunk("LIST", "EVNT" + Chunk("EVTB", bytes) + Chunk("LIST", "PRPS" + Chunk("LCNT", std::string(4, '\0'))));
 }
-std::string bank(unsigned mode = 0, bool empty = false, unsigned maximum = 4, unsigned stealing = 2, float cooldown = 0, unsigned flags = 0x1800, bool onEnd = false) {
+std::string bank(unsigned mode = 0, bool empty = false, unsigned maximum = 4, unsigned stealing = 2, float cooldown = 0, unsigned flags = 0x1800, bool onEnd = false, std::array<float, 3> begin = {}) {
     using namespace TestData;
     std::string version;
     Append(version, 142, 4);
     std::string count;
     Append(count, 1, 4);
     auto body = std::string("PROJ") + Chunk("BNKI", std::string(16, '\0')) + Chunk("SNDH", {}) + Chunk("STDT", {}) + Chunk("LIST", "WAVS");
-    body += Chunk("LIST", "MUIS" + Chunk("LCNT", count) + instrument(1, true, mode, empty));
-    body += Chunk("LIST", "SLNS" + Chunk("LCNT", count) + instrument(2, false, mode, empty));
-    body += Chunk("LIST", "PRIS" + Chunk("LCNT", count) + instrument(3, false, mode, empty, true, onEnd));
+    body += Chunk("LIST", "MUIS" + Chunk("LCNT", count) + instrument(1, true, mode, empty, false, false, begin[0]));
+    body += Chunk("LIST", "SLNS" + Chunk("LCNT", count) + instrument(2, false, mode, empty, false, false, begin[1]));
+    body += Chunk("LIST", "PRIS" + Chunk("LCNT", count) + instrument(3, false, mode, empty, true, onEnd, begin[2]));
     body += Chunk("LIST", "MBSS" + Chunk("LCNT", count) + Bus(11, 0, "MB"));
     std::string events;
     Append(events, 2, 4);
@@ -120,6 +123,25 @@ void CheckMultiPlayback() {
     };
     run(1);
     run(64);
+    // An instrument may begin at a share of its length. A playlist hands its own
+    // to the first entry alone; the entry's own counts at each of its starts.
+    for (const auto& [begin, expected] : {std::pair{std::array{50.0f, 0.0f, 0.0f}, 18u}, {{0, 50, 0}, 12u}, {{50, 30, 0}, 12u}, {{0, -5, 0}, 21u}}) {
+        Library shifted;
+        shifted.Load(bank(0, false, 4, 2, 0, 0x1800, false, begin));
+        SourceLibrary shiftedSources(shifted);
+        Audio::Mixer mixer(1000);
+        MultiPlayback playback(shifted, id, bindings, [] { return 0.5f; }, std::make_shared<PlaylistCursor>(*shifted.Require<Instrument>(id).Variants, std::vector<bool>{true}), [&](const auto& child) {
+            return std::make_unique<SoundPlayback>(shifted, shiftedSources, mixer, child, bindings, [] { return 0.5f; }, 1000);
+        });
+        playback.Start({0, 0, 2}, {});
+        std::array<float, 2> output{};
+        unsigned position = 0;
+        while (playback.IsPlaying() && position < 100) {
+            mixer.Render(output.data(), 1);
+            playback.Update({}, ++position);
+        }
+        if (position != expected) throw std::runtime_error("Instrument ignored the share of its length to begin at");
+    }
     Audio::Mixer endingMixer(1000);
     SoundPlayback ending(library, sources, endingMixer, Bank::Guid{2}, bindings, [] { return 0.5f; }, 1000);
     ending.Start({0, 0, -1}, {});
@@ -190,6 +212,20 @@ void CheckMultiPlayback() {
     if (instance->IsPlaying() || rendered != std::array<float, 12>{0, 0, 1.0f / 4096, 1.0f / 4096, 6.0f / 4096, 6.0f / 4096, 18.0f / 4096, 18.0f / 4096, 0, 0}) {
         throw std::runtime_error("Runtime event lost routing, gain, audio or natural completion");
     }
+    // Half of four frames in, only the last two are heard.
+    System shifted(1000);
+    shifted.LoadBank(bank(0, false, 4, 2, 0, 0x1800, false, {0, 0, 50}));
+    shifted.SetProgrammerSoundFactory([](const auto&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, 4};
+        pcm->Samples = {1, 1, 2, 2, 3, 3, 4, 4};
+        return std::make_unique<Audio::PcmSource>(pcm);
+    });
+    auto late = shifted.CreateInstance(Bank::Guid{5});
+    late->Start();
+    std::array<float, 8> tail{};
+    shifted.Render(tail.data(), 4);
+    if (late->IsPlaying() || tail[0] != 0 || tail[2] != 4.0f / 4096 || tail[4] != 0) throw std::runtime_error("Sound did not begin at its share of the clip");
     instance->Start();
     instance->Stop(true);
     runtime.Render(rendered.data(), 6);

@@ -12,9 +12,10 @@ SoundPlayback::SoundPlayback(const Library& library, SourceLibrary& sources, Aud
         && !std::holds_alternative<SilenceInstrument>(model->Definition.Source)
         && !std::holds_alternative<ProgrammerInstrument>(model->Definition.Source)) throw FormatError("Sound playback requires a wave, silence or programmer instrument");
 }
-void SoundPlayback::Start(const SoundStart& start, const AutomationInput& input) {
+void SoundPlayback::Start(const SoundStart& position, const AutomationInput& input) {
     if (started) throw FormatError("Sound playback has already started");
     properties.Update(input, 0);
+    const auto start = properties.Begin(position);
     std::unique_ptr<Audio::IAudioSource> source;
     Audio::VoiceSettings settings;
     if (const auto* wave = std::get_if<WaveInstrument>(&model->Definition.Source)) {

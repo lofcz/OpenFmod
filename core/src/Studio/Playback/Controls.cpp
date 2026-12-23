@@ -8,6 +8,7 @@ std::map<std::uint32_t, float> InstrumentControls::baseProperties(const Instrume
     base.emplace(4, 1);
     base.emplace(5, 0);
     base.emplace(6, 0);
+    base.emplace(11, 0);
     if (const auto* multi = std::get_if<MultiInstrument>(&model.Definition.Source); multi && multi->Scatter) base.emplace(22, multi->Scatter->SpawnRate);
     if (const auto* silence = std::get_if<SilenceInstrument>(&model.Definition.Source)) base.emplace(29, silence->DurationMilliseconds);
     if (const auto* event = std::get_if<EventInstrument>(&model.Definition.Source)) {
@@ -32,6 +33,10 @@ InstrumentControls::InstrumentControls(const Library& library, const Instrument&
 }
 void InstrumentControls::Update(const AutomationInput& input, double milliseconds) { properties.Update(input, milliseconds); }
 float InstrumentControls::Get(std::uint32_t id) const { return properties.Get(id); }
+SoundStart InstrumentControls::Begin(SoundStart start) const {
+    start.OffsetPercent = std::clamp(start.OffsetPercent + properties.Get(11), 0.0f, 100.0f);
+    return start;
+}
 float InstrumentControls::GetGain() const {
     const auto decibels = properties.Get(0);
     if (!gainConversion || gainConversion->first != decibels)
