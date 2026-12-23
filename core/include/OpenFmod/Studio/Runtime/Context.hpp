@@ -21,6 +21,7 @@ public:
     RuntimeContext(std::uint32_t sampleRate, std::uint32_t seed);
     std::shared_ptr<EventInstance> Create(const Bank::Guid& event, std::shared_ptr<EventRouting> parent = {}, std::optional<Bank::Guid> input = {}, EventCreationProfile* profile = nullptr);
     bool Admit(EventInstance& event);
+    void Virtualize();
     void Retain(const std::shared_ptr<EventInstance>& event);
     void StopAll(bool immediate);
     void Render(float* stereo, std::size_t frames, RenderProfile* profile);

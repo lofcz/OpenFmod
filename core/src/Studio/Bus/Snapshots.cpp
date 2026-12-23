@@ -19,7 +19,7 @@ void BusGraph::applySnapshots(Node& node) {
     const auto levels = baseLevels(*node.Model, node.AnimatedLevels);
     node.BaseGain = VolumeGain(levels.VolumeDecibels);
     node.BasePitch = PitchRatio(levels.PitchSemitones);
-    graph.SetGain(node.AudioId, node.BaseGain * node.UserGain);
+    graph.SetGain(node.AudioId, node.Gain());
     graph.SetPitch(node.AudioId, node.BasePitch * node.UserPitch);
     for (const auto& [id, effect] : node.EffectModels) {
         snapshots.ValidateTarget(id, [&](auto property) {

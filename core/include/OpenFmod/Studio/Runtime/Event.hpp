@@ -21,6 +21,8 @@ public:
     void KeyOff();
     PlaybackState GetState() const;
     std::uint32_t GetTimelinePosition() const;
+    // Whether louder instances of the event took its place: it runs on unheard.
+    bool IsVirtual() const;
     bool IsOneshot() const;
     const Bank::Guid& GetId() const;
 private:

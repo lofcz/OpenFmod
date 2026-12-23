@@ -85,6 +85,7 @@ void EventState::Start(const SoundStart& position) {
     }
     if (!MixPrepared) initializeMix();
     MixPrepared = false;
+    SetVirtual(false);
     State = PlaybackState::Playing;
     std::size_t index = 0;
     for (const auto& instrument : Model->Definition.Instruments) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);

@@ -23,6 +23,8 @@ public:
         std::shared_ptr<const AutomationBindings> bindings, const std::function<float()>& random);
     std::uint64_t Resolve(const Bank::Guid& bus, std::uint64_t scope = 0);
     void SetVolume(const Bank::Guid& bus, float volume, std::uint64_t scope = 0);
+    // Silences a bus and keeps its levels, which Audibility goes on to report.
+    void SetMuted(const Bank::Guid& bus, bool muted, std::uint64_t scope);
     void SetSendLevel(const Bank::Guid& bus, const Bank::Guid& send, float decibels, std::uint64_t scope);
     void SetLevels(const Bank::Guid& bus, float decibels, float semitones, std::uint64_t scope);
     void SetPitch(const Bank::Guid& bus, float pitch, std::uint64_t scope = 0);
@@ -55,6 +57,8 @@ private:
         float BasePitch{1};
         std::optional<MixControls> AnimatedLevels;
         float UserGain{1};
+        bool Muted{};
+        float Gain() const { return Muted ? 0 : BaseGain * UserGain; }
         float UserPitch{1};
         std::map<Bank::Guid, SendRoute> Sends;
         std::map<Bank::Guid, std::shared_ptr<const Effect>> EffectModels;

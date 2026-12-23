@@ -63,6 +63,7 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
     };
     rendering = true;
     try {
+        Virtualize();
         std::chrono::steady_clock::duration busTime{};
         std::size_t frame = 0;
         while (frame < frames) {

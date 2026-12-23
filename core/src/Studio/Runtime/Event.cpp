@@ -15,6 +15,7 @@ void EventInstance::Stop(bool immediate) { state->Stop(immediate); }
 void EventInstance::End(bool cutOff) { state->End(cutOff); }
 bool EventInstance::IsPlaying() const { return state->State != PlaybackState::Stopped; }
 PlaybackState EventInstance::GetState() const { return state->State; }
+bool EventInstance::IsVirtual() const { return state->Virtual; }
 std::uint32_t EventInstance::GetTimelinePosition() const { return state->Position; }
 bool EventInstance::IsOneshot() const { return state->Oneshot; }
 const Bank::Guid& EventInstance::GetId() const { return state->Model->Definition.Id; }

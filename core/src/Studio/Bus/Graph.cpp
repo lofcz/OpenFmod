@@ -134,8 +134,14 @@ void BusGraph::SetVolume(const Bank::Guid& bus, float volume, std::uint64_t scop
     if (!std::isfinite(volume) || volume < 0) throw FormatError("Invalid bus volume");
     const auto id = Resolve(bus, scope);
     auto& node = nodes.at(key(bus, scope));
-    graph.SetGain(id, node.BaseGain * volume);
     node.UserGain = volume;
+    graph.SetGain(id, node.Gain());
+}
+void BusGraph::SetMuted(const Bank::Guid& bus, bool muted, std::uint64_t scope) {
+    const auto id = Resolve(bus, scope);
+    auto& node = nodes.at(key(bus, scope));
+    node.Muted = muted;
+    graph.SetGain(id, node.Gain());
 }
 void BusGraph::Render(float* stereo, std::size_t frames) {
     if (frames) updateEffects(frames);

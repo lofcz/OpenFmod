@@ -29,6 +29,11 @@ float EventState::EntryPriority(StealingMode mode) {
     updateMix(Input(), 0);
     return Context->Buses.Audibility(Routing->Scope, false);
 }
+void EventState::SetVirtual(bool value) {
+    if (Virtual == value) return;
+    Virtual = value;
+    if (Routing) Context->Buses.SetMuted(Model->Definition.MasterBus, value, Routing->Scope);
+}
 bool RuntimeContext::Admit(EventInstance& event) {
     auto& state = *event.state;
     if (!state.Available) throw FormatError("Event bank has been unloaded");
@@ -40,7 +45,10 @@ bool RuntimeContext::Admit(EventInstance& event) {
     if (previous != lastStarts.end() && tick - previous->second < static_cast<std::uint64_t>(cooldown)) return false;
     if (model.Stealing != StealingMode::Virtualize) {
         if (!model.MaximumInstances) return false;
-        const auto matches = [&](const auto& instance) { return instance && instance->IsPlaying() && instance->GetId() == model.Id; };
+        // An instance that fades out holds no place any more.
+        const auto matches = [&](const auto& instance) {
+            return instance && instance->IsPlaying() && instance->GetState() != PlaybackState::Stopping && instance->GetId() == model.Id;
+        };
         std::size_t activeCount = 0;
         for (const auto& entry : Events) if (matches(entry.lock())) ++activeCount;
         if (activeCount >= model.MaximumInstances && model.Stealing == StealingMode::Reject) return false;
@@ -62,7 +70,7 @@ bool RuntimeContext::Admit(EventInstance& event) {
             // Refuse an instance that would itself be the first to go. An
             // equal one still replaces the older.
             if (entry < lowest) return false;
-            victim->Stop(true);
+            victim->Stop(false);
             --activeCount;
         }
     }
@@ -70,5 +78,25 @@ bool RuntimeContext::Admit(EventInstance& event) {
     state.LaunchOrder = ++launchSequence;
     lastStarts[model.Id] = tick;
     return true;
+}
+// Of an event that virtualizes, only the loudest instances are heard, the
+// newest of equal ones. The others run on in silence. One that fades out keeps
+// its place for as long as it is loud enough.
+void RuntimeContext::Virtualize() {
+    std::map<Bank::Guid, std::vector<std::shared_ptr<EventInstance>>> limited;
+    for (const auto& entry : Events) if (auto event = entry.lock(); event && event->IsPlaying()
+        && event->state->Model->Definition.Stealing == StealingMode::Virtualize) limited[event->GetId()].push_back(std::move(event));
+    for (auto& [id, instances] : limited) {
+        const auto places = instances.front()->state->Model->Definition.MaximumInstances;
+        if (instances.size() > places) {
+            std::vector<std::pair<float, std::uint64_t>> order;
+            for (const auto& event : instances) order.emplace_back(event->state->StealPriority(StealingMode::Quietest), event->state->LaunchOrder);
+            std::sort(order.rbegin(), order.rend());
+            const auto last = order[places - 1];
+            for (const auto& event : instances)
+                event->state->SetVirtual(std::pair{event->state->StealPriority(StealingMode::Quietest), event->state->LaunchOrder} < last);
+        } else for (const auto& event : instances) event->state->SetVirtual(false);
+        static_cast<void>(id);
+    }
 }
 }

@@ -16,6 +16,8 @@ public:
     // The mix for the next start has been drawn to compare its level.
     bool MixPrepared{};
     void SetPaused(bool value);
+    void SetVirtual(bool value);
+    bool Virtual{};
     void End(bool cutOff);
     void Prepare(std::uint32_t ticks);
     void Update();

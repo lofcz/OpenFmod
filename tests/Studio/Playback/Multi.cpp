@@ -237,7 +237,7 @@ void CheckMultiPlayback() {
         auto second = limited.CreateInstance(Bank::Guid{4});
         first->Start();
         second->Start();
-        if (first->IsPlaying() != (policy != 2) || second->IsPlaying() != (policy != 0)) throw std::runtime_error("Event polyphony policy was not applied");
+        if (!first->IsPlaying() || (first->GetState() == PlaybackState::Stopping) != (policy == 2) || second->IsPlaying() != (policy != 0)) throw std::runtime_error("Event polyphony policy was not applied");
     }
     // A full event also refuses an instance that is quieter or further away
     // than all that play. An equal one replaces the older.
@@ -255,8 +255,42 @@ void CheckMultiPlayback() {
         first->Start();
         second->Start();
         const bool accepted = change >= 0;
-        if (first->IsPlaying() == accepted || second->IsPlaying() != accepted) throw std::runtime_error("A full event ignored the rank of a new instance");
+        if ((first->GetState() == PlaybackState::Stopping) != accepted || second->IsPlaying() != accepted) throw std::runtime_error("A full event ignored the rank of a new instance");
     }
+    // One that fades out holds no place, even where a full event refuses.
+    System fading(1000);
+    fading.LoadBank(bank(0, false, 1, 0));
+    auto leaving = fading.CreateInstance(Bank::Guid{4});
+    auto entering = fading.CreateInstance(Bank::Guid{4});
+    leaving->Start();
+    leaving->Stop(false);
+    entering->Start();
+    if (!entering->IsPlaying()) throw std::runtime_error("A fading instance kept its place in a full event");
+    // Only the loudest are heard, the newest of equal ones; the rest run on.
+    System crowded(1000);
+    crowded.LoadBank(bank(0, false, 1, 1));
+    crowded.SetProgrammerSoundFactory([](const auto&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, 1000};
+        pcm->Samples.assign(2000, 1);
+        return std::make_unique<Audio::PcmSource>(pcm);
+    });
+    auto older = crowded.CreateInstance(Bank::Guid{5});
+    auto newer = crowded.CreateInstance(Bank::Guid{5});
+    older->Start();
+    newer->Start();
+    std::array<float, 200> heard{};
+    const auto level = [&](float first, float second) {
+        older->SetMix(first, 1);
+        newer->SetMix(second, 1);
+        crowded.Render(heard.data(), 100);
+        if (older->IsVirtual() == newer->IsVirtual() || !older->IsPlaying() || !newer->IsPlaying()) throw std::runtime_error("A crowded event played or stopped both instances");
+        return heard.back();
+    };
+    if (level(1, 1) != 1 || !older->IsVirtual() || level(0.5f, 0.25f) != 0.5f || level(0.5f, 0.75f) != 0.75f) throw std::runtime_error("A crowded event did not play its loudest instance");
+    newer->Stop(true);
+    crowded.Render(heard.data(), 100);
+    if (older->IsVirtual() || heard.back() != 0.5f) throw std::runtime_error("A virtual instance did not take the free place");
     System cooling(1000);
     cooling.LoadBank(bank(0, false, 4, 2, 0.01f));
     auto coolingFirst = cooling.CreateInstance(Bank::Guid{4});
