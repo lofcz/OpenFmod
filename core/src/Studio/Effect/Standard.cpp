@@ -37,11 +37,17 @@ void StandardEffect::Configure(const std::vector<EffectParameter>& parameters, s
             read(2);
             filter.Configure(Audio::DesignPassFilter(rate, values[0], values[1], kind == HighPass), rampFrames);
             break;
-        case SimpleLow: case SimpleHigh:
+        case SimpleLow:
             read(1);
-            filter.Configure(Audio::DesignEqualizerFilter(rate, {
-                kind == SimpleLow ? Audio::FilterType::LowPass6 : Audio::FilterType::HighPass6, values[0]}), rampFrames);
+            filter.Configure(Audio::DesignEqualizerFilter(rate, {Audio::FilterType::LowPass6, values[0]}), rampFrames);
             break;
+        case SimpleHigh: {
+            read(1);
+            // One resistor and one capacitor; measured with FMOD 2.1.5 at 200 Hz to 5 kHz.
+            const auto keep = 1 / (1 + tau * std::max(values[0], 0.f) / rate);
+            filter.Configure({keep, -keep, 0, -keep, 0}, rampFrames);
+            break;
+        }
         case Echo:
             read(4);
             delay = std::clamp(values[0], 1.f, 5000.f) * rate / 1000.f;
