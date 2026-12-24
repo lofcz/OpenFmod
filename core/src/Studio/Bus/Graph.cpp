@@ -104,17 +104,12 @@ std::uint64_t BusGraph::Resolve(const Bank::Guid& bus, std::uint64_t scope) {
     return result;
 }
 float BusGraph::Audibility(std::uint64_t scope, bool spatial) const {
-    // The event faders include automation and user gain. Nested events
-    // also pass through their parent's fader and spatial effects.
-    float gain = 1.f;
-    while (scope) {
-        const auto& route = scopes.at(scope);
-        const auto& node = nodes.at({scope, route.Master});
-        gain *= node.BaseGain * node.UserGain;
-        if (spatial) for (const auto& effect : node.Effects) gain *= effect.second->PannerGain();
-        spatial = true;
-        scope = route.Parent;
-    }
+    // The fader of the event includes automation and user gain, that of a
+    // nested one also its instrument's. Nothing of a parent counts: neither
+    // its volume and distance nor whether it is virtual itself.
+    const auto& node = nodes.at({scope, scopes.at(scope).Master});
+    float gain = node.BaseGain * node.UserGain;
+    if (spatial) for (const auto& effect : node.Effects) gain *= effect.second->PannerGain();
     return gain;
 }
 std::vector<std::shared_ptr<EffectProcessor>> BusGraph::GetPanners(std::uint64_t scope) const {

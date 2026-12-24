@@ -380,6 +380,39 @@ void CheckMultiPlayback() {
         replacing.Render(heard.data(), 100);
         if (older->IsPlaying() || !younger->IsPlaying() || heard.back() == 0) throw std::runtime_error("A nested event did not take the place of another");
     }
+    // The one place of a virtualizing nested event goes to the newest of equal
+    // ones, however quiet the parent of that is.
+    {
+        auto crowd = ReadProject(bank(0, false, 1, 1));
+        const Bank::Guid outer{40}, link{42};
+        crowd.Instruments[link] = crowd.Instruments.at({3});
+        crowd.Instruments[link].Definition.Id = link;
+        crowd.Instruments[link].Definition.Source = EventInstrument{{5}, 0, {}};
+        crowd.Instruments[link].Properties.clear();
+        crowd.Events[outer] = crowd.Events.at({5});
+        auto& around = crowd.Events[outer].Definition;
+        around.Id = outer;
+        around.MaximumInstances = 4;
+        around.Instruments = {link};
+        System ranking(1000);
+        ranking.LoadBank(std::move(crowd));
+        ranking.SetProgrammerSoundFactory([](const auto&) {
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 2000};
+            pcm->Samples.assign(4000, 1);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+        auto older = ranking.CreateInstance(outer);
+        auto younger = ranking.CreateInstance(outer);
+        older->Start();
+        younger->Start();
+        ranking.Render(heard.data(), 100);
+        if (heard.back() == 0) throw std::runtime_error("The newest nested event does not sound");
+        younger->SetMix(0, 1);
+        ranking.Render(heard.data(), 100);
+        ranking.Render(heard.data(), 100);
+        if (heard.back() != 0) throw std::runtime_error("A nested event was ranked by the volume of its parent");
+    }
     // The timeline is laid down 440 ms ahead at every mix block. A value set
     // after 100 frames sends it elsewhere from where the block before had got to.
     {
