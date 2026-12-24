@@ -7,7 +7,7 @@
 #include <limits>
 namespace OpenFmod::Studio {
 RuntimeContext::RuntimeContext(std::uint32_t sampleRate, std::uint32_t seed)
-    : Sources(Resources), Buses(Resources, sampleRate, Audio::Mixer::Access::Serialized), Globals(Resources), Playlists(Resources), Clock(sampleRate), SampleRate(sampleRate), generator(seed) {}
+    : Sources(Resources), Buses(Resources, sampleRate, Audio::Mixer::Access::Serialized), Globals(Resources), Playlists(Resources), Clock(sampleRate), SampleRate(sampleRate), generator(seed) { Buses.SetSendDelay(MixBlock); }
 float RuntimeContext::Random() { return std::generate_canonical<float, 24>(generator); }
 void RuntimeContext::refreshInspectionCache() {
     const auto revision = Resources.GetRevision();

@@ -1,7 +1,11 @@
 #include "OpenFmod/Audio/Graph.hpp"
+#include "OpenFmod/Audio/PcmSource.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include <algorithm>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <vector>
 void CheckAudioGraph() {
     OpenFmod::Audio::Graph graph(48000);
     auto pitch = [&](std::uint64_t id, float expected) {
@@ -54,4 +58,26 @@ void CheckAudioGraph() {
     graph.SetPitch(0, 1.f);
     pitch(a, 3.f);
     pitch(b, 1.f);
+
+    // A return hears a send after its delay, whatever the size of the blocks.
+    using namespace OpenFmod::Audio;
+    for (const std::size_t block : {64, 37, 100}) {
+        Graph sending(48000);
+        const auto source = sending.AddBus(0);
+        const auto target = sending.AddBus(0);
+        sending.AddDependency(source, target);
+        sending.SetSendDelay(100);
+        auto send = std::make_shared<Graph::Send>();
+        send->Destination = target;
+        send->Gain = 1;
+        sending.AddSend(source, ProcessingStage::BeforeFader, send);
+        auto pcm = std::make_shared<PcmData>();
+        pcm->Layout = {48000, 2, 400};
+        pcm->Samples.assign(800, 1);
+        sending.GetMixer(source).Play(std::make_unique<PcmSource>(pcm));
+        std::vector<float> heard(2 * 400);
+        for (std::size_t frame = 0; frame < 400; frame += block)
+            sending.Render(heard.data() + 2 * frame, std::min<std::size_t>(block, 400 - frame));
+        if (heard[2 * 99] != 1 || heard[2 * 100] != 2 || heard[2 * 300] != 2) throw std::runtime_error("A send arrives at another time");
+    }
 }

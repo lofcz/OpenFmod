@@ -30,6 +30,9 @@ public:
         std::optional<MixMatrix> Matrix;
         SpeakerMode InputLayout{};
     };
+    // How long sends are under way; not less than one rendered block for a send
+    // to a child of its own bus. FMOD's take one mix block.
+    void SetSendDelay(std::size_t frames);
     void AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send);
     void AddProcessor(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioProcessor> processor);
     void AddTransform(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioTransform> processor);
@@ -45,6 +48,7 @@ private:
     std::vector<Bus*> order;
     std::uint64_t nextId{1};
     std::uint32_t sampleRate;
+    std::size_t sendDelay{};
     Mixer::Access access;
 };
 }

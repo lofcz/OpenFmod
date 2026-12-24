@@ -24,8 +24,8 @@ struct Graph::Bus {
     std::optional<MixMatrix> routing;
     SpeakerMode routedLayout{SpeakerMode::Stereo};
     std::vector<float> scratch;
-    std::vector<float> feedback;
-    std::size_t feedbackStart{};
+    std::vector<float> arriving;
+    std::size_t arrivalStart{};
     float gain{1};
     bool hasSignal{};
     bool paused{};
@@ -152,6 +152,7 @@ void Graph::SetGain(std::uint64_t bus, float gain) {
     if (!std::isfinite(gain) || gain < 0) throw FormatError("Invalid audio bus gain");
     requireBus(bus).gain = gain;
 }
+void Graph::SetSendDelay(std::size_t frames) { sendDelay = frames; }
 void Graph::AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send) {
     if (!send || (stage != ProcessingStage::BeforeFader && stage != ProcessingStage::AfterFader))
         throw FormatError("Invalid audio bus send");
@@ -219,15 +220,15 @@ void Graph::Render(float* stereo, std::size_t frames) {
         if (node.paused) { node.hasSignal = false; continue; }
         node.buffer.resize(frames * SpeakerChannels(node.layout));
         node.hasSignal = node.mixer.render(node.buffer.data(), frames, false, RenderError);
-        if (!node.feedback.empty()) {
+        if (!node.arriving.empty()) {
             if (!node.hasSignal) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
-            const auto used = std::min(node.buffer.size(), node.feedback.size());
-            for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.feedback[sample];
-            node.feedback.erase(node.feedback.begin(), node.feedback.begin() + used);
+            const auto used = std::min(node.buffer.size(), node.arriving.size());
+            for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.arriving[sample];
+            node.arriving.erase(node.arriving.begin(), node.arriving.begin() + used);
             node.hasSignal = true;
         }
-        // All feedback sends in this block mix into the same frame range.
-        node.feedbackStart = node.feedback.size();
+        // All sends of this block mix into the same frame range.
+        node.arrivalStart = (std::max(sendDelay, frames) - frames) * SpeakerChannels(node.layout);
     }
     for (auto* bus : order) {
         auto& node = *bus;
@@ -250,11 +251,12 @@ void Graph::Render(float* stereo, std::size_t frames) {
                         send.InputLayout = layout;
                     }
                     // A return routed back to the sending bus forms a feedback
-                    // loop. Its input is deferred by one processing block.
-                    if (destination.parentBus == &node) {
-                        const auto offset = destination.feedbackStart;
-                        destination.feedback.resize(offset + frames * SpeakerChannels(destination.layout));
-                        send.Matrix->Add(node.buffer.data(), destination.feedback.data() + offset, frames, send.Gain);
+                    // loop. Its input is deferred in any case.
+                    if (sendDelay || destination.parentBus == &node) {
+                        const auto offset = destination.arrivalStart;
+                        const auto end = offset + frames * SpeakerChannels(destination.layout);
+                        if (destination.arriving.size() < end) destination.arriving.resize(end);
+                        send.Matrix->Add(node.buffer.data(), destination.arriving.data() + offset, frames, send.Gain);
                     } else {
                         if (!destination.hasSignal) {
                             std::fill(destination.buffer.begin(), destination.buffer.end(), 0.0f);
