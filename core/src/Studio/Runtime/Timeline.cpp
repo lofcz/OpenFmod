@@ -36,6 +36,7 @@ void EventState::Prepare(std::uint32_t ticks) {
     plannedUntil = begin + ticks;
 }
 void EventState::Update() {
+    applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
     const auto clock = clockTick();
     const auto delta = clock - updated;
@@ -85,20 +86,26 @@ void EventState::Update() {
     if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
-    if (pausedAt || State == PlaybackState::Stopped) return {};
-    if (held()) return Context->Clock.GetTick() + heldUntil - clockTick();
+    if (State == PlaybackState::Stopped) return {};
+    std::optional<std::uint64_t> next;
+    if (!holdChanges.empty()) next = holdChanges.front().Tick;
+    const auto until = [&](std::uint64_t tick) { next = std::min(next.value_or(tick), tick); };
+    if (pausedAt) return next;
+    if (held()) {
+        until(Context->Clock.GetTick() + heldUntil - clockTick());
+        return next;
+    }
     auto result = Instruments->NextStart();
     if (!actions.empty() && (!result || actions.front().Tick < *result)) result = actions.front().Tick;
     // Instrument and timeline action times are local to this event. The
     // scheduler compares boundaries from all events on the global clock.
-    std::optional<std::uint64_t> next;
-    if (jump) next = Context->Clock.GetTick() + jump->Tick - clockTick();
+    if (jump) until(Context->Clock.GetTick() + jump->Tick - clockTick());
     if (!result) return next;
     if (*result <= localTick()) return Context->Clock.GetTick();
     const auto wait = std::ceil((static_cast<double>(*result - started) - elapsed) / timelineRate);
     if (wait >= static_cast<double>(std::numeric_limits<std::uint64_t>::max() - Context->Clock.GetTick())) return next;
-    const auto start = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait);
-    return next ? std::min(*next, start) : start;
+    until(Context->Clock.GetTick() + static_cast<std::uint64_t>(wait));
+    return next;
 }
 void EventState::StartEvent(const Bank::Guid& event) {
     auto context = Context;

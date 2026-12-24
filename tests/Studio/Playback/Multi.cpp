@@ -357,6 +357,33 @@ void CheckMultiPlayback() {
             delayed.Render(through.data(), delay + 90);
             if (through[2 * delay] != 0 || through.back() != 1 || (delay && through[2 * delay - 2] == 0)) throw std::runtime_error("A seek did not wait like a start");
         }
+        if (mode < 2) {
+            // Its own pause comes as late, and it waits again when it goes on.
+            // A paused bus, or a seek while it is paused, takes effect at once.
+            const auto sounding = [&](unsigned frames) {
+                std::vector<float> output(2 * frames);
+                delayed.Render(output.data(), frames);
+                unsigned count = 0;
+                for (unsigned index = 0; index < frames; ++index) count += output[2 * index] != 0;
+                return count;
+            };
+            waiting->Stop(true);
+            waiting->Start();
+            sounding(delay + 10);
+            waiting->SetPaused(true);
+            if (sounding(50) != delay) throw std::runtime_error("A paused event did not play on for its delay");
+            waiting->SetPaused(false);
+            if (sounding(delay + 10) != 10) throw std::runtime_error("An event did not wait before it went on");
+            waiting->GetDetails().SetPaused(true);
+            if (sounding(20) != 0) throw std::runtime_error("A frozen event sounded");
+            waiting->GetDetails().SetPaused(false);
+            if (sounding(10) != 10) throw std::runtime_error("A frozen event did not go on at once");
+            waiting->SetPaused(true);
+            sounding(40);
+            waiting->Seek(0);
+            waiting->SetPaused(false);
+            if (sounding(2 * delay + 11) != 10) throw std::runtime_error("A seek of a paused event did not wait twice");
+        }
         waiting->Start();
         waiting->Stop(false);
         delayed.Render(frame.data(), 1);

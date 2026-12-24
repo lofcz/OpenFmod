@@ -15,7 +15,11 @@ public:
     float EntryPriority(StealingMode mode);
     // The mix for the next start has been drawn to compare its level.
     bool MixPrepared{};
+    // Freezes the event at once, as a paused bus does.
     void SetPaused(bool value);
+    // Pauses the event itself. Like a start it takes the delay of the event.
+    void Hold(bool value);
+    std::uint32_t GetPosition() const { return holding ? heldPosition : Position; }
     void SetVirtual(bool value);
     void Seek(std::uint32_t ticks);
     bool Virtual{};
@@ -57,7 +61,15 @@ public:
 private:
     std::optional<std::uint64_t> pausedAt;
     std::uint64_t pausedTicks{};
-    std::uint64_t clockTick() const { return Context->Clock.GetTick() - pausedTicks; }
+    std::uint64_t clockTick() const { return pausedAt.value_or(Context->Clock.GetTick()) - pausedTicks; }
+    void freeze();
+    void applyHolds();
+    struct HoldChange { std::uint64_t Tick; bool Value; };
+    std::deque<HoldChange> holdChanges;
+    std::uint32_t heldPosition{};
+    bool holding{};
+    bool heldFrozen{};
+    bool busFrozen{};
     // Until then only the levels of the event run, not its timeline.
     std::uint64_t heldUntil{};
     double heldElapsed{};

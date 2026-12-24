@@ -98,19 +98,50 @@ void EventState::Start(const SoundStart& position) {
 void EventState::Seek(std::uint32_t ticks) {
     SoundStart position;
     position.OffsetTicks = ticks;
+    const auto delay = nested ? 0 : Context->GetStartDelay(Model->Definition.Id);
+    if (holding) {
+        // It moves at once and waits once more when it goes on.
+        Start(position);
+        heldUntil = clockTick() + delay;
+        holding = heldFrozen = true;
+        heldPosition = Position;
+        freeze();
+        return;
+    }
     const auto due = jump && jump->Tick <= clockTick();
-    const auto delay = nested || due ? 0 : Context->GetStartDelay(Model->Definition.Id);
-    if (delay && !held()) {
+    if (delay && !due && !held()) {
         jump = Jump{clockTick() + delay, ticks};
         return;
     }
+    const bool frozen = busFrozen;
     const auto wait = held() ? heldUntil - clockTick() : 0;
     Start(position);
     heldUntil = clockTick() + wait;
+    SetPaused(frozen);
     Update();
 }
 void EventState::SetPaused(bool value) {
-    if (pausedAt.has_value() == value || State == PlaybackState::Stopped) return;
+    if (State == PlaybackState::Stopped) return;
+    busFrozen = value;
+    freeze();
+}
+void EventState::Hold(bool value) {
+    if (holding == value || State == PlaybackState::Stopped) return;
+    holding = value;
+    heldPosition = Position;
+    holdChanges.push_back({Context->Clock.GetTick() + (nested ? 0 : Context->GetStartDelay(Model->Definition.Id)), value});
+    applyHolds();
+}
+void EventState::applyHolds() {
+    while (!holdChanges.empty() && holdChanges.front().Tick <= Context->Clock.GetTick()) {
+        heldFrozen = holdChanges.front().Value;
+        holdChanges.pop_front();
+        freeze();
+    }
+}
+void EventState::freeze() {
+    const bool value = busFrozen || heldFrozen;
+    if (pausedAt.has_value() == value) return;
     if (value) pausedAt = Context->Clock.GetTick();
     else {
         pausedTicks += Context->Clock.GetTick() - *pausedAt;
@@ -119,7 +150,9 @@ void EventState::SetPaused(bool value) {
     if (Routing) Context->Buses.SetPaused(Routing->Scope, value);
 }
 void EventState::Stop(bool immediate) {
-    SetPaused(false);
+    holdChanges.clear();
+    holding = heldFrozen = busFrozen = false;
+    freeze();
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     const auto tick = clockTick();
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
