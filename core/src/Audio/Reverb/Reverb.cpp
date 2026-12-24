@@ -16,8 +16,15 @@ float tap(const DelayLine& line, std::size_t from, std::size_t to, float fractio
 }
 }
 Reverb::Reverb(std::uint32_t rate, ReverbSettings settings)
-    : rate(requireRate(rate)), settings(settings), predelay(this->rate / 2 + 1), earlySpread(this->rate / 10 + 1) {
+    : rate(requireRate(rate)), predelay(this->rate / 2 + 1), earlySpread(this->rate / 10 + 1) {
     settings.Validate();
+    // The first block with sound brings the reverb in: its gains rise from zero,
+    // its input filter starts open and its delays at those of the default settings.
+    configure();
+    previous = parameters;
+    previous.earlyGain = previous.lateGain = 0;
+    previous.lowpass = 1;
+    this->settings = settings;
     configure();
     for (const auto delay : parameters.diffuserDelays) diffusers.emplace_back(delay);
     float maximum = 0.061f;
@@ -25,7 +32,6 @@ Reverb::Reverb(std::uint32_t rate, ReverbSettings settings)
         feedback.emplace_back(static_cast<std::size_t>(maximum * rate + 1));
         maximum *= 1.3200001f;
     }
-    previous = parameters;
 }
 void Reverb::Configure(ReverbSettings value) {
     value.Validate();
@@ -111,10 +117,7 @@ void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     // Until the first predelay write since construction or reset, all delay
     // taps and filters are zero. Never skip a tail once processing has begun.
     const auto silent = [](float x) { return x == 0 && !std::signbit(x); };
-    if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) {
-        previous = parameters;
-        return;
-    }
+    if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) return;
     for (std::size_t frame = 0; frame < frames; ++frame) {
         float input = 0;
         for (std::size_t channel = 0; channel < channels; ++channel) {

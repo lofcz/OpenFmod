@@ -11,6 +11,20 @@ float dampingCoefficient(float magnitude, float cosine) {
     const auto root = std::sqrt(std::max(0.0f, middle * middle - 4 * difference * difference));
     return 1 - std::clamp((root - middle) * (0.5f / difference), 0.0f, 0.99f);
 }
+// The place at which the predelay is read, measured with FMOD 2.1.5 at 24, 32,
+// 44.1, 48 and 96 kHz: of the wanted distance only those binary digits count that
+// are set in the longest predelay in frames, moved together. So a delay of 8 ms
+// takes effect as 7 frames at 48 kHz.
+std::size_t predelayFrames(std::size_t frames, std::size_t longest) {
+    std::size_t result = 0;
+    std::size_t bit = 1;
+    for (--frames; longest; longest >>= 1, frames >>= 1) {
+        if (!(longest & 1)) continue;
+        if (frames & 1) result |= bit;
+        bit <<= 1;
+    }
+    return result + 1;
+}
 }
 void Reverb::configure() {
     const auto frames = [this](float seconds) { return std::max<std::size_t>(1, static_cast<std::size_t>(seconds * rate)); };
@@ -26,6 +40,9 @@ void Reverb::configure() {
         spread *= 1.59f;
     }
     parameters.diffuserDelays = {frames(0.0059f), frames(0.0077f)};
+    // After the loop, offset is 1.29 times the greatest one in use.
+    const auto longest = frames(0.3f + 0.1f + offset / 1.29f);
+    for (auto& input : parameters.inputDelays) input = predelayFrames(input, longest);
     const auto density = settings.DensityPercent;
     float delay = std::clamp(density * density * (density * 0.0000009f) + 0.1f, 0.1f, 1.0f) * 0.061f;
     float outputDelay = rate * 0.0015f;
