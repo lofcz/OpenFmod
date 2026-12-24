@@ -27,6 +27,21 @@ void EventState::initializeMix() {
         mix.emplace(std::make_pair(id, Bank::Guid{}), std::make_unique<PropertySet>(Context->Resources, std::move(base), bus.Properties, *Bindings, [this] { return Context->Random(); }));
     }
 }
+std::uint64_t EventState::blockLag() const {
+    const auto block = static_cast<std::uint64_t>(Context->MixBlock) * 48000 / Context->SampleRate;
+    const auto now = Context->Clock.GetTick();
+    return block && now > blockOrigin ? (now - blockOrigin) % block : 0;
+}
+void EventState::sampleBlock() {
+    const auto begin = Context->Clock.GetTick() - blockLag();
+    if (sampledBlock != begin) {
+        sampledBlock = begin;
+        sampledPosition = Position;
+        sampledCursors.clear();
+    }
+    // A pass that begins within the block stands where it was first seen.
+    for (const auto& [generation, cursor] : cursors) sampledCursors.emplace(generation, cursor.Position);
+}
 void EventState::updateMix(const AutomationInput& input, double milliseconds) {
     if (EventProperties) {
         EventProperties->Update(input, milliseconds);

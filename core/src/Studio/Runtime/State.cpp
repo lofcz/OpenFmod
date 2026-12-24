@@ -35,6 +35,7 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
         [this](const auto& child, const auto& bus, const Instrument& instrument) {
             auto instance = Context->Create(child, Routing, bus);
             instance->GetDetails().Parameters.Inherit(Parameters, instrument);
+            instance->GetDetails().blockOrigin = blockOrigin;
             return instance;
         }, *this,
         [this](const auto& name) {
@@ -44,9 +45,9 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
         });
 }
 AutomationInput EventState::Input() const {
-    return {Position, [this](const auto& id) { return Parameters.GetValue(id); }, {},
+    return {sampledPosition, [this](const auto& id) { return Parameters.GetValue(id); }, {},
         [this](const auto& id) { return controllerBlend(id, automationCursor); }, ending,
-        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f};
+        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, static_cast<double>(blockLag()) * timelineRate / 48};
 }
 void EventState::Start(const SoundStart& position) {
     if (!Available) throw FormatError("Event bank has been unloaded");
@@ -70,7 +71,10 @@ void EventState::Start(const SoundStart& position) {
     plannedUntil = started;
     const auto offset = static_cast<double>(position.OffsetTicks) + static_cast<double>(duration) * position.OffsetPercent / 100;
     if (offset > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline offset overflow");
-    Position = plannedPosition = static_cast<std::uint32_t>(offset);
+    Position = plannedPosition = sampledPosition = static_cast<std::uint32_t>(offset);
+    if (!nested) blockOrigin = Context->Clock.GetTick();
+    sampledBlock.reset();
+    sampledCursors.clear();
     if (Timeline) {
         Transport = std::make_unique<TimelineTransport>(*Timeline);
         Transport->Seek(Position);

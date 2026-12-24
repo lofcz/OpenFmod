@@ -307,6 +307,7 @@ void CheckMultiPlayback() {
     released.Buses.at({11}).Properties.insert_or_assign(0, fade({11}, {20}, 500));
     released.Instruments.at({3}).Properties.insert_or_assign(0, fade({3}, {21}, 10));
     System stopping(1000);
+    stopping.SetMixBlock(50);
     stopping.LoadBank(std::move(released));
     stopping.SetProgrammerSoundFactory([](const auto&) {
         auto pcm = std::make_shared<Audio::PcmData>();
@@ -322,6 +323,32 @@ void CheckMultiPlayback() {
     if (stopped->GetState() != PlaybackState::Stopping || heard.back() < 0.1f || heard.back() > 0.9f) throw std::runtime_error("A fading event released its instruments");
     for (unsigned block = 0; block < 5; ++block) stopping.Render(heard.data(), 100);
     if (stopped->IsPlaying()) throw std::runtime_error("An event outlived its fade");
+    // Curves and envelopes are read once per mix block. The gain takes the new
+    // value within 64 frames and then stands still.
+    auto rising = ReadProject(bank());
+    rising.Modulators[{21}].Definition = {{21}, {3}, 0, 0, Envelope{-80, 0, 0, 0, 1000, 0, 0, 0}};
+    Property attack{};
+    attack.Id = 0;
+    attack.Modulators = {{21}};
+    rising.Instruments.at({3}).Properties.insert_or_assign(0, attack);
+    System stepping(1000);
+    stepping.SetMixBlock(256);
+    stepping.LoadBank(std::move(rising));
+    stepping.SetProgrammerSoundFactory([](const auto&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, 2000};
+        pcm->Samples.assign(4000, 1);
+        return std::make_unique<Audio::PcmSource>(pcm);
+    });
+    auto climbing = stepping.CreateInstance(Bank::Guid{5});
+    climbing->Start();
+    std::vector<float> steps(2 * 768);
+    stepping.Render(steps.data(), 768);
+    for (std::size_t block = 1; block < 3; ++block) {
+        const auto first = steps[2 * (256 * block + 70)];
+        if (first != steps[2 * (256 * block + 250)]) throw std::runtime_error("An envelope moved within a mix block");
+        if (first <= steps[2 * (256 * block - 6)]) throw std::runtime_error("An envelope did not move with the mix block");
+    }
     // An envelope of an instrument alone does not hold a stopped event.
     auto unfaded = ReadProject(bank());
     unfaded.Modulators[{21}].Definition = {{21}, {3}, 0, 0, Envelope{0, 0, 0, -80, 0, 0, 0, 500}};

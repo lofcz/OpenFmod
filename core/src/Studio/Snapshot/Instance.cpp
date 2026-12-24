@@ -27,8 +27,8 @@ void SnapshotInstance::Update(const AutomationInput& input, double milliseconds)
     if (!std::isfinite(milliseconds) || milliseconds < lastUpdate) throw FormatError("Invalid snapshot playback time");
     lastUpdate = milliseconds;
     if (!finished) {
-        properties.Update(input, milliseconds);
-        if (releasing && properties.IsFinished(milliseconds)) finished = true;
+        properties.Update(input, input.Held(milliseconds));
+        if (releasing && properties.IsFinished(input.Held(milliseconds))) finished = true;
     }
     updateLayers();
 }

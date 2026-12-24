@@ -10,6 +10,10 @@ struct AutomationInput {
     std::function<AutomationBlend(const Bank::Guid&)> ControllerBlends;
     bool Stopping{};
     float Tempo{120}; // Beats per minute at Tick.
+    // Curves and envelopes are read once per mix block and stand still until
+    // the next. Tick is of the begin of the block, and so far back it lies.
+    double LagMilliseconds{};
+    double Held(double milliseconds) const { return milliseconds > LagMilliseconds ? milliseconds - LagMilliseconds : 0; }
 };
 class PropertyAutomation {
 public:

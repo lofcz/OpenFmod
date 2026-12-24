@@ -31,7 +31,7 @@ InstrumentControls::InstrumentControls(const Library& library, const Instrument&
         static_cast<void>(id);
     }
 }
-void InstrumentControls::Update(const AutomationInput& input, double milliseconds) { properties.Update(input, milliseconds); }
+void InstrumentControls::Update(const AutomationInput& input, double milliseconds) { properties.Update(input, input.Held(milliseconds)); }
 float InstrumentControls::Get(std::uint32_t id) const { return properties.Get(id); }
 SoundStart InstrumentControls::Begin(SoundStart start) const {
     start.OffsetPercent = std::clamp(start.OffsetPercent + properties.Get(11), 0.0f, 100.0f);

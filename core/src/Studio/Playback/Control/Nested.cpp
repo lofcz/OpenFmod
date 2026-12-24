@@ -48,7 +48,7 @@ void NestedPlayback::Update(const AutomationInput& input, double milliseconds, f
     lastUpdate = milliseconds;
     if (!child->IsPlaying()) return;
     controls.Update(input, milliseconds);
-    if (fading && controls.IsFinished(milliseconds)) {
+    if (fading && controls.IsFinished(input.Held(milliseconds))) {
         child->Stop(true);
         return;
     }

@@ -77,7 +77,7 @@ void MultiPlayback::Update(const AutomationInput& input, double milliseconds, fl
     lastUpdate = milliseconds;
     if (finished) return;
     controls.Update(input, milliseconds);
-    if (releasing && controls.IsFinished(milliseconds)) {
+    if (releasing && controls.IsFinished(input.Held(milliseconds))) {
         Stop(true, milliseconds);
         return;
     }

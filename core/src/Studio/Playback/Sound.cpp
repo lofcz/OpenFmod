@@ -59,7 +59,7 @@ void SoundPlayback::Update(const AutomationInput& input, double milliseconds, fl
     if (!started) throw FormatError("Sound playback has not started");
     if (!IsPlaying()) return;
     properties.Update(input, milliseconds);
-    if (releasing && properties.IsFinished(milliseconds)) {
+    if (releasing && properties.IsFinished(input.Held(milliseconds))) {
         mixer.Stop(*voice);
         return;
     }

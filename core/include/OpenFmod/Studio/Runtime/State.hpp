@@ -99,6 +99,13 @@ private:
     // pitch speeds them up.
     double mixMilliseconds() const { return (heldElapsed + elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
     void updateMix(const AutomationInput& input, double milliseconds);
+    // Mix blocks are counted from the start of the outermost event.
+    std::uint64_t blockOrigin{};
+    std::uint64_t blockLag() const;
+    void sampleBlock();
+    std::optional<std::uint64_t> sampledBlock;
+    std::uint32_t sampledPosition{};
+    std::map<std::uint64_t, std::uint32_t> sampledCursors;
     bool mixFinished(double milliseconds) const;
     std::map<std::pair<Bank::Guid, Bank::Guid>, std::unique_ptr<PropertySet>> mix;
     struct Action { std::uint64_t Tick; TimelineAction Value; };

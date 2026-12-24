@@ -90,11 +90,13 @@ void EventState::Update() {
     }
     if (jump && clock >= jump->Tick) return Seek(jump->Position);
     updateCursors(now);
+    sampleBlock();
     const auto input = Input();
-    updateMix(input, mixMilliseconds());
+    const auto mixed = input.Held(mixMilliseconds());
+    updateMix(input, mixed);
     if (held()) {
         if (Snapshot) Snapshot->Update(input, milliseconds);
-        if (State == PlaybackState::Stopping && mixFinished(mixMilliseconds())) Stop(true);
+        if (State == PlaybackState::Stopping && mixFinished(mixed)) Stop(true);
         return;
     }
     auto audioPlaying = Instruments->Update(input, now);
@@ -111,11 +113,11 @@ void EventState::Update() {
     const bool audioFinished = !audioPlaying;
     const bool mayFinish = (Model->Definition.Flags & 2) == 0 || ending;
     if (State != PlaybackState::Stopping && mayFinish && audioFinished && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
-    if (fading && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) {
+    if (fading && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
         Stop(true);
         return;
     }
-    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixMilliseconds()) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
+    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (State == PlaybackState::Stopped) return {};
