@@ -25,13 +25,41 @@ void TimelineSchedule::schedule(const TimelineSpan& span, const TimelineCursor& 
         }
         if (found != active.end()) {
             found->second.Role = cursor.Role;
-            if (cursor.Advancing && cursor.Position <= finish && finish <= end) {
+            // A span may end where the timeline jumps. What the jump does with an
+            // instrument whose region ends there shows only in the next span.
+            const bool undecided = !timeLocked && finish == end && finish != cursor.Position;
+            if (cursor.Advancing && cursor.Position <= finish && finish <= end && !undecided) {
                 auto action = found->second;
                 action.Activate = false;
                 action.Delay = finish - cursor.Position;
                 actions.push_back(action);
                 active.erase(found);
             }
+        }
+    }
+}
+// A jump that lands in the region of an asynchronous instrument leaves it
+// alone, even from the very end of the region. A time locked one starts again.
+void TimelineSchedule::follow(const TimelineSpan& span, std::vector<TimelineAction>& actions) {
+    for (std::size_t i = 0; i < span.Count; ++i) {
+        const auto& cursor = span.Cursors[i];
+        const auto known = [&](std::uint64_t generation) {
+            return std::any_of(positions.begin(), positions.begin() + positionCount, [&](const auto& entry) { return entry.first == generation; });
+        };
+        if (cursor.Role != TimelineRole::Main || known(cursor.Generation)) continue;
+        for (auto it = active.begin(); it != active.end();) {
+            const auto [key, value] = *it;
+            const auto gone = std::none_of(span.Cursors.begin(), span.Cursors.begin() + span.Count, [&](const auto& other) { return other.Generation == key.Generation; });
+            const auto* entry = key.TimeLocked || value.Role != TimelineRole::Main ? nullptr : &model.Definition.Triggered[key.Index];
+            if (!gone || !entry || cursor.Position < entry->Start || cursor.Position >= TimelineEnd(entry->Start, entry->Duration)) { ++it; continue; }
+            auto action = value;
+            action.Trigger = {cursor.Generation, key.Index, false};
+            action.Delay = 0;
+            action.Continues = key;
+            actions.push_back(action);
+            action.Continues.reset();
+            it = active.erase(it);
+            active.emplace(action.Trigger, action);
         }
     }
 }
@@ -53,6 +81,7 @@ void TimelineSchedule::Process(const TimelineSpan& span, std::vector<TimelineAct
         if (cursor.Role == TimelineRole::Transition && !span.Sequence) throw FormatError("Transition cursor has no sequence");
     }
     actions.clear();
+    follow(span, actions);
     for (auto it = active.begin(); it != active.end();) {
         if (!containsGeneration(it->first.Generation)) {
             auto action = it->second;

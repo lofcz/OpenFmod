@@ -21,6 +21,7 @@ private:
     bool snapshot{};
     bool started{};
     bool releasing{};
+    bool fading{};
     double lastUpdate{};
 };
 }

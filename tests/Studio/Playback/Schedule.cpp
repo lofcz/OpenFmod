@@ -16,10 +16,22 @@ void CheckTimelineSchedule() {
     actions = schedule.Process({10, {{{20, 1, TimelineRole::Main, false}}}, 1});
     if (!actions.empty()) throw std::runtime_error("Sustain restarted an active instrument");
     actions = schedule.Process({10, {{{20, 1, TimelineRole::Main, true}}}, 1});
-    if (actions.size() != 2 || actions[0].Activate || actions[1].Activate || actions[0].Delay != 10
-        || actions[1].Delay != 10) throw std::runtime_error("Instrument end was not scheduled on its exact boundary");
+    if (actions.size() != 1 || actions[0].Activate || actions[0].Delay != 10 || !actions[0].Trigger.TimeLocked) throw std::runtime_error("Instrument end was not scheduled on its exact boundary");
+    // The timeline might have jumped from the end of the region, so the
+    // asynchronous instrument ends with the next span, at the same tick.
     actions = schedule.Process({10, {{{30, 1, TimelineRole::Main, true}}}, 1});
+    if (actions.size() != 1 || actions[0].Activate || actions[0].Delay != 0 || actions[0].Trigger.TimeLocked) throw std::runtime_error("Asynchronous instrument outlived its region");
+    actions = schedule.Process({10, {{{40, 1, TimelineRole::Main, true}}}, 1});
     if (!actions.empty()) throw std::runtime_error("Finished instrument retriggered");
+    // A jump back into the region starts the locked sound again and leaves the
+    // asynchronous one playing; a jump out of it ends both.
+    schedule.Clear();
+    schedule.Process({20, {{{10, 5, TimelineRole::Main, true}}}, 1});
+    actions = schedule.Process({5, {{{12, 6, TimelineRole::Main, true}}}, 1});
+    if (actions.size() != 2 || !actions[0].Continues || actions[0].Continues->Generation != 5 || actions[0].Trigger.Generation != 6
+        || !actions[1].Activate || !actions[1].Trigger.TimeLocked || actions[1].Offset != 2) throw std::runtime_error("A loop restarted an asynchronous instrument");
+    actions = schedule.Process({5, {{{40, 7, TimelineRole::Main, true}}}, 1});
+    if (actions.size() != 2 || actions[0].Activate || actions[1].Activate || actions[0].Continues || actions[1].Continues) throw std::runtime_error("A jump left an instrument of another region playing");
     schedule.Clear();
     schedule.Process({5, {{{10, 2, TimelineRole::Source, true}}}, 1});
     actions = schedule.Process({5, {{{100, 3, TimelineRole::Destination, true}}}, 1});

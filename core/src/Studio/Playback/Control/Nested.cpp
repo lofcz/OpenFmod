@@ -48,6 +48,10 @@ void NestedPlayback::Update(const AutomationInput& input, double milliseconds, f
     lastUpdate = milliseconds;
     if (!child->IsPlaying()) return;
     controls.Update(input, milliseconds);
+    if (fading && controls.IsFinished(milliseconds)) {
+        child->Stop(true);
+        return;
+    }
     apply(input, parentGain, parentPitch);
 }
 void NestedPlayback::Stop(bool immediate, double milliseconds) {
@@ -57,7 +61,9 @@ void NestedPlayback::Stop(bool immediate, double milliseconds) {
     else if (!releasing) {
         controls.Release(milliseconds);
         releasing = true;
-        child->Stop(false);
+        // The event plays on under an envelope of its instrument, which ends it.
+        fading = !controls.IsFinished(milliseconds);
+        if (!fading) child->Stop(false);
     }
 }
 bool NestedPlayback::IsPlaying() const { return started && child->IsPlaying(); }

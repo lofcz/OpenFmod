@@ -2,6 +2,7 @@
 #define OPENFMOD_STUDIO_TIMELINE_PLAYBACK_SCHEDULE_HPP
 #include "OpenFmod/Studio/Timeline/Playback/Transport.hpp"
 #include <map>
+#include <optional>
 namespace OpenFmod::Studio {
 struct TimelineTrigger {
     std::uint64_t Generation{};
@@ -16,6 +17,8 @@ struct TimelineAction {
     std::uint32_t Offset{};
     TimelineRole Role{};
     bool Activate{};
+    // The instrument of this earlier trigger plays on under the new one.
+    std::optional<TimelineTrigger> Continues;
 };
 class TimelineSchedule {
 public:
@@ -24,6 +27,7 @@ public:
     void Process(const TimelineSpan& span, std::vector<TimelineAction>& actions);
     std::vector<TimelineAction> Clear();
 private:
+    void follow(const TimelineSpan& span, std::vector<TimelineAction>& actions);
     void schedule(const TimelineSpan& span, const TimelineCursor& cursor, const std::vector<ScheduledInstrument>& entries, bool timeLocked, std::vector<TimelineAction>& actions);
     const TimelineResource& model;
     std::map<TimelineTrigger, TimelineAction> active;

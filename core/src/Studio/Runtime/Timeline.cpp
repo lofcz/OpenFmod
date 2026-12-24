@@ -70,7 +70,8 @@ void EventState::Update() {
     while (!actions.empty() && actions.front().Tick <= now) {
         const auto action = actions.front().Value;
         actions.pop_front();
-        if (action.Activate) Instruments->Activate(action.Trigger, action.Instrument, action.Offset, input, now);
+        if (action.Continues) Instruments->Continue(*action.Continues, action.Trigger);
+        else if (action.Activate) Instruments->Activate(action.Trigger, action.Instrument, action.Offset, input, now);
         else Instruments->Deactivate(action.Trigger, now);
         audioPlaying = Instruments->Update(input, now);
     }

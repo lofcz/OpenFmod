@@ -24,6 +24,13 @@ void EventInstruments::Activate(const TimelineTrigger& key, const Bank::Guid& in
     if (trigger.Enabled) schedule(key, trigger, input, tick);
     triggers.emplace(key, std::move(trigger));
 }
+void EventInstruments::Continue(const TimelineTrigger& from, const TimelineTrigger& key) {
+    const auto found = triggers.find(from);
+    if (found == triggers.end() || triggers.count(key)) throw FormatError("Instrument trigger cannot be continued");
+    triggers.emplace(key, std::move(found->second));
+    triggers.erase(found);
+    for (auto& instance : instances) if (!(from < instance.Key) && !(instance.Key < from)) instance.Key = key;
+}
 void EventInstruments::Deactivate(const TimelineTrigger& key, std::uint64_t tick) {
     checkTime(tick);
     const auto found = triggers.find(key);
