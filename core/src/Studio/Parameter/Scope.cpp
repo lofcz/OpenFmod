@@ -89,7 +89,7 @@ void ParameterScope::SetValue(const Bank::Guid& id, float value, bool immediate)
         if (entry.State->IsGlobal()) throw FormatError("Global parameter cannot be set through an event");
         return; // A nested instrument must not overwrite its parent's state.
     }
-    entry.State->SetValue(value, immediate);
+    entry.State->SetValue(value, immediate || beginning);
 }
 void ParameterScope::SetAutomaticValue(const Bank::Guid& id, float value, bool immediate) {
     auto& entry = require(id);
@@ -102,8 +102,10 @@ void ParameterScope::SetAutomaticDistance(float value) {
             entry.State->SetAutomaticValue(value, true);
     }
 }
+void ParameterScope::Begin() { beginning = true; }
 void ParameterScope::Advance(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid parameter elapsed time");
+    if (seconds > 0) beginning = false;
     for (auto& item : entries) {
         if (item.second.Owned) item.second.State->Advance(seconds);
     }

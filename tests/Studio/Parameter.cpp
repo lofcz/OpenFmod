@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include "OpenFmod/Studio/Modulation/Runtime/SlewState.hpp"
 #include "OpenFmod/Studio/Parameter/State.hpp"
+#include "OpenFmod/Studio/Parameter/Scope.hpp"
 void CheckParameter() {
     using namespace TestData;
     OpenFmod::Studio::SlewState slew(2, 1);
@@ -43,6 +44,28 @@ void CheckParameter() {
     state.SetValue(-10);
     state.Advance(1);
     if (state.GetTarget() != 0 || state.GetValue() != 4) throw std::runtime_error("Incorrect parameter descent");
+    OpenFmod::Studio::Project project;
+    project.Parameters.emplace(model.Id, model);
+    OpenFmod::Studio::ParameterLayout layout;
+    layout.Id.fill(7);
+    layout.ParameterId = model.Id;
+    project.ParameterLayouts.emplace(layout.Id, layout);
+    OpenFmod::Studio::Library library;
+    library.Load(std::move(project));
+    OpenFmod::Studio::ParameterScope globals(library);
+    OpenFmod::Studio::Event event;
+    event.ParameterLayouts = {layout.Id};
+    OpenFmod::Studio::ParameterScope scope(library, event, globals);
+    // A start and a value in one update: the value applies at once.
+    scope.Begin();
+    scope.Advance(0);
+    scope.SetValue(model.Id, 10);
+    if (scope.GetValue(model.Id) != 10) throw std::runtime_error("A value of the first update took its seek speed");
+    scope.Advance(1);
+    scope.SetValue(model.Id, 0);
+    if (scope.GetValue(model.Id) != 10) throw std::runtime_error("A later value ignored its seek speed");
+    scope.Advance(1);
+    if (scope.GetValue(model.Id) != 9) throw std::runtime_error("Incorrect seek after the first update");
     owned = std::make_shared<OpenFmod::Studio::Parameter>(model);
     owned->Flags = 8;
     OpenFmod::Studio::ParameterState stepped(owned, 0);

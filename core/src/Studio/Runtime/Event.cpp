@@ -8,6 +8,7 @@ void EventInstance::Start(const SoundStart& position) {
     state->Stop(true);
     state->MixPrepared = false;
     if (!state->Context->Admit(*this)) return;
+    state->Parameters.Begin();
     state->Start(position);
     state->Context->Retain(shared_from_this());
 }

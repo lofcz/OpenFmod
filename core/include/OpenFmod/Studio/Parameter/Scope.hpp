@@ -15,6 +15,8 @@ public:
     void SetValue(const Bank::Guid& id, float value, bool immediate = false);
     void SetAutomaticValue(const Bank::Guid& id, float value, bool immediate = false);
     void SetAutomaticDistance(float value);
+    // Until time passes after this, values apply without their seek speed.
+    void Begin();
     void Advance(double seconds);
 private:
     struct Entry {
@@ -28,6 +30,7 @@ private:
     const Library* refreshedLibrary{};
     std::uint64_t refreshedRevision{};
     bool global;
+    bool beginning{};
 };
 }
 #endif
