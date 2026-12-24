@@ -347,6 +347,39 @@ void CheckMultiPlayback() {
     if (cut->GetState() != PlaybackState::Stopping || heard[59] < 0.4f) throw std::runtime_error("A stopped event did not sound until the next mix block");
     cutting.Render(heard.data(), 100);
     if (cut->IsPlaying() || heard.back() != 0) throw std::runtime_error("An envelope of an instrument held a stopped event");
+    // A nested event takes the place of one that was already updated in the
+    // same moment.
+    {
+        auto crowd = ReadProject(bank(0, false, 1, 2));
+        const Bank::Guid outer{40}, link{42};
+        crowd.Instruments[link] = crowd.Instruments.at({3});
+        crowd.Instruments[link].Definition.Id = link;
+        crowd.Instruments[link].Definition.Source = EventInstrument{{5}, 0, {}};
+        crowd.Instruments[link].Properties.clear();
+        crowd.Events[outer] = crowd.Events.at({5});
+        auto& around = crowd.Events[outer].Definition;
+        around.Id = outer;
+        around.MaximumInstances = 4;
+        around.SchedulingMode = 1;
+        around.Instruments = {link};
+        System replacing(1000);
+        replacing.SetMixBlock(10);
+        replacing.LoadBank(std::move(crowd));
+        replacing.SetProgrammerSoundFactory([](const auto&) {
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 2000};
+            pcm->Samples.assign(4000, 1);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+        auto older = replacing.CreateInstance(outer);
+        older->Start();
+        replacing.Render(heard.data(), 50);
+        if (heard[99] == 0) throw std::runtime_error("A nested event does not sound");
+        auto younger = replacing.CreateInstance(outer);
+        younger->Start();
+        replacing.Render(heard.data(), 100);
+        if (older->IsPlaying() || !younger->IsPlaying() || heard.back() == 0) throw std::runtime_error("A nested event did not take the place of another");
+    }
     // The timeline is laid down 440 ms ahead at every mix block. A value set
     // after 100 frames sends it elsewhere from where the block before had got to.
     {

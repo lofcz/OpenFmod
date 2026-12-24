@@ -172,9 +172,14 @@ void EventState::Stop(bool immediate) {
     cutTick.reset();
     if (!immediate && !fading && (!Snapshot || !Snapshot->IsPlaying())) {
         const auto wait = nested || Context->MixBlock < 64 ? 0 : Context->MixBlock - 64;
-        cutTick = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
-        State = PlaybackState::Stopping;
-        return;
+        if (wait) {
+            cutTick = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
+            State = PlaybackState::Stopping;
+            return;
+        }
+        // A nested event ends at once. A new instance may take its place after
+        // its update of this moment, and no later one would come to end it.
+        immediate = true;
     }
     if (!fading) {
         Instruments->Stop(immediate, localTick());
