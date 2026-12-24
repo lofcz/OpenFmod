@@ -3,16 +3,54 @@
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
+void EventState::plan() {
+    if (planParameters.empty()) return;
+    constexpr std::uint64_t ahead = 21120;
+    const auto clock = clockTick();
+    const auto block = static_cast<std::uint64_t>(Context->MixBlock) * 48000 / Context->SampleRate;
+    if (!plans.empty() && clock < planTick + block) return;
+    Plan next{plans.empty() ? 0 : block ? planHorizon : clock, {}};
+    for (const auto& parameter : planParameters) next.Values.push_back(Parameters.GetValue(parameter));
+    planTick = clock;
+    planHorizon = clock + ahead;
+    if (plans.empty() || plans.back().Values != next.Values) plans.push_back(std::move(next));
+}
+void EventState::advance(std::uint32_t ticks, std::uint64_t clock, bool released) {
+    auto tick = localTick();
+    auto now = static_cast<double>(clock);
+    const auto parameter = [this](const Bank::Guid& id) {
+        const auto found = std::find(planParameters.begin(), planParameters.end(), id);
+        return found == planParameters.end() ? Parameters.GetValue(id) : plans.front().Values[found - planParameters.begin()];
+    };
+    while (ticks) {
+        while (plans.size() > 1 && static_cast<double>(plans[1].From) <= now) plans.pop_front();
+        auto count = ticks;
+        if (plans.size() > 1) count = static_cast<std::uint32_t>(std::clamp(std::ceil((static_cast<double>(plans[1].From) - now) * timelineRate), 1.0, static_cast<double>(ticks)));
+        Transport->Advance(count, parameter, [this] { return Context->Random(); }, [this, &tick, released](const auto& span) {
+            spans.push_back({tick, span});
+            if (!released) {
+                Schedule->Process(span, scheduledActions);
+                for (const auto& action : scheduledActions) actions.push_back({tick + action.Delay, action});
+            }
+            tick += span.Duration;
+        });
+        ticks -= count;
+        now += count / timelineRate;
+    }
+}
 void EventState::Prepare(std::uint32_t ticks) {
     if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped) return;
+    plan();
+    auto clock = clockTick();
     if (held()) {
-        const auto wait = heldUntil - clockTick();
+        const auto wait = heldUntil - clock;
         if (wait >= ticks) return;
         ticks -= static_cast<std::uint32_t>(wait);
+        clock = heldUntil;
     }
     // Once the instruments are released the linear transport still drives
     // automation. Do not enter a new transition or schedule any more of them.
-    const bool released = State == PlaybackState::Stopping && !fading;
+    const bool released = State == PlaybackState::Stopping && !fading && !cutTick;
     if (released && !Timeline->Transitions.empty()) return;
     // The master mixer's pitch includes both the event and its bus ancestors.
     // Carry fractional ticks across render blocks and changes of speed.
@@ -23,19 +61,12 @@ void EventState::Prepare(std::uint32_t ticks) {
     if (!ticks) return;
     const auto begin = localTick();
     spans.clear();
-    auto tick = begin;
-    Transport->Advance(ticks, Input().Parameters, [this] { return Context->Random(); }, [this, &tick, released](const auto& span) {
-        spans.push_back({tick, span});
-        if (!released) {
-            Schedule->Process(span, scheduledActions);
-            for (const auto& action : scheduledActions) actions.push_back({tick + action.Delay, action});
-        }
-        tick += span.Duration;
-    });
+    advance(ticks, clock, released);
     plannedPosition = Transport->GetPosition();
     plannedUntil = begin + ticks;
 }
 void EventState::Update() {
+    if (cutTick && *cutTick <= Context->Clock.GetTick()) return Stop(true);
     applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
     const auto clock = clockTick();
@@ -91,6 +122,7 @@ std::optional<std::uint64_t> EventState::NextBoundary() const {
     std::optional<std::uint64_t> next;
     if (!holdChanges.empty()) next = holdChanges.front().Tick;
     const auto until = [&](std::uint64_t tick) { next = std::min(next.value_or(tick), tick); };
+    if (cutTick) until(*cutTick);
     if (pausedAt) return next;
     if (held()) {
         until(Context->Clock.GetTick() + heldUntil - clockTick());

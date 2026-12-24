@@ -60,6 +60,8 @@ void EventState::Start(const SoundStart& position) {
     ending = false;
     fading = false;
     jump.reset();
+    cutTick.reset();
+    plans.clear();
     pausedTicks = 0;
     started = updated = clockTick();
     timelineRate = 1;
@@ -73,6 +75,9 @@ void EventState::Start(const SoundStart& position) {
         Transport = std::make_unique<TimelineTransport>(*Timeline);
         Transport->Seek(Position);
         Schedule = std::make_unique<TimelineSchedule>(*Timeline);
+        planParameters.clear();
+        for (const auto& transition : Timeline->Transitions) transition.Trigger.Collect(planParameters);
+        for (const auto& sustain : Timeline->Definition.SustainPoints) sustain.Trigger.Collect(planParameters);
     }
     Instruments = std::make_unique<EventInstruments>(Context->Resources, *Bindings, *Factory, [this] { return Context->Random(); },
         [this](auto tick, auto mode, auto interval) {
@@ -160,8 +165,17 @@ void EventState::Stop(bool immediate) {
     if (!immediate) for (auto& entry : mix) entry.second->Release(mixMilliseconds());
     if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
     // While the event's own levels fade, its timeline and instruments go on,
-    // new ones included. Without such a fade the instruments are released.
+    // new ones included. Without such a fade the event ends with the next mix
+    // block, whatever the envelopes of its instruments; only its snapshot may
+    // still fade.
     fading = !immediate && !mixFinished(mixMilliseconds());
+    cutTick.reset();
+    if (!immediate && !fading && (!Snapshot || !Snapshot->IsPlaying())) {
+        const auto wait = nested || Context->MixBlock < 64 ? 0 : Context->MixBlock - 64;
+        cutTick = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
+        State = PlaybackState::Stopping;
+        return;
+    }
     if (!fading) {
         Instruments->Stop(immediate, localTick());
         actions.clear();

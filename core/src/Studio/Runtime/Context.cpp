@@ -72,6 +72,8 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
     };
     rendering = true;
     try {
+        // Values set since the last render count from its first frame on.
+        Globals.Advance(0);
         Virtualize();
         std::chrono::steady_clock::duration busTime{};
         std::size_t frame = 0;

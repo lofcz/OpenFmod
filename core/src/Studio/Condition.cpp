@@ -71,6 +71,10 @@ Condition::Value Condition::apply(Value current, Value argument, std::uint32_t o
     if (!std::isfinite(std::get<float>(result))) throw FormatError("Nonfinite condition arithmetic result");
     return result;
 }
+void Condition::Collect(std::vector<Bank::Guid>& parameters) const {
+    for (const auto& instruction : instructions) if ((instruction.Word & 255) == 0x11
+        && std::find(parameters.begin(), parameters.end(), instruction.Parameter) == parameters.end()) parameters.push_back(instruction.Parameter);
+}
 Condition::Value Condition::evaluate(std::size_t& position, const std::function<float(const Bank::Guid&)>& parameter, bool stopping) const {
     Value current;
     while (position < instructions.size()) {

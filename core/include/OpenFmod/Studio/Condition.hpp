@@ -3,11 +3,14 @@
 #include "OpenFmod/Bank/Identity.hpp"
 #include <functional>
 #include <variant>
+#include <vector>
 namespace OpenFmod::Studio {
 class Condition {
 public:
     explicit Condition(std::string_view bytes);
     bool Evaluate(const std::function<float(const Bank::Guid&)>& parameter, bool stopping) const;
+    // Adds the parameters it reads, each once.
+    void Collect(std::vector<Bank::Guid>& parameters) const;
 private:
     struct Instruction {
         std::uint32_t Word{};

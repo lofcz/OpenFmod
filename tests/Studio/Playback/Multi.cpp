@@ -322,6 +322,72 @@ void CheckMultiPlayback() {
     if (stopped->GetState() != PlaybackState::Stopping || heard.back() < 0.1f || heard.back() > 0.9f) throw std::runtime_error("A fading event released its instruments");
     for (unsigned block = 0; block < 5; ++block) stopping.Render(heard.data(), 100);
     if (stopped->IsPlaying()) throw std::runtime_error("An event outlived its fade");
+    // An envelope of an instrument alone does not hold a stopped event.
+    auto unfaded = ReadProject(bank());
+    unfaded.Modulators[{21}].Definition = {{21}, {3}, 0, 0, Envelope{0, 0, 0, -80, 0, 0, 0, 500}};
+    Property held{};
+    held.Id = 0;
+    held.Modulators = {{21}};
+    unfaded.Instruments.at({3}).Properties.insert_or_assign(0, held);
+    System cutting(1000);
+    cutting.SetMixBlock(100);
+    cutting.LoadBank(std::move(unfaded));
+    cutting.SetProgrammerSoundFactory([](const auto&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, 2000};
+        pcm->Samples.assign(4000, 1);
+        return std::make_unique<Audio::PcmSource>(pcm);
+    });
+    auto cut = cutting.CreateInstance(Bank::Guid{5});
+    cut->Start();
+    cutting.Render(heard.data(), 100);
+    if (!cut->IsPlaying() || heard.back() < 0.4f) throw std::runtime_error("The event to stop does not sound");
+    cut->Stop(false);
+    cutting.Render(heard.data(), 30);
+    if (cut->GetState() != PlaybackState::Stopping || heard[59] < 0.4f) throw std::runtime_error("A stopped event did not sound until the next mix block");
+    cutting.Render(heard.data(), 100);
+    if (cut->IsPlaying() || heard.back() != 0) throw std::runtime_error("An envelope of an instrument held a stopped event");
+    // The timeline is laid down 440 ms ahead at every mix block. A value set
+    // after 100 frames sends it elsewhere from where the block before had got to.
+    {
+        auto departing = ReadProject(bank());
+        const Bank::Guid leave{30}, sheet{31}, outro{32};
+        departing.Parameters[leave] = {leave, 0, 0, "leave", 0, 1, 0};
+        departing.ParameterLayouts[sheet] = {sheet, leave, {}, 0, {}};
+        auto& leavingEvent = departing.Events.at({5}).Definition;
+        leavingEvent.ParameterLayouts.push_back(sheet);
+        leavingEvent.Instruments.clear();
+        leavingEvent.Timeline = {33};
+        auto& leavingTimeline = departing.Timelines[{33}];
+        leavingTimeline.Definition.Id = {33};
+        leavingTimeline.Definition.Triggered.push_back({{3}, 0, 96000});
+        leavingTimeline.Definition.Markers.push_back({outro, 480000, "outro", 0});
+        const auto word = [](std::uint32_t value) { return std::string{static_cast<char>(value), static_cast<char>(value >> 8), static_cast<char>(value >> 16), static_cast<char>(value >> 24)}; };
+        Transition departure;
+        departure.Destination = outro;
+        departure.End = 480000;
+        departure.Probability = 100;
+        // leave >= 0.5
+        departure.Trigger = Condition(word(0x11) + std::string(leave.begin(), leave.end()) + word(0x2310) + word(0x3f000000));
+        leavingTimeline.Transitions = {departure};
+        System planning(1000);
+        planning.SetMixBlock(10);
+        planning.LoadBank(std::move(departing));
+        planning.SetProgrammerSoundFactory([](const auto&) {
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 2000};
+            pcm->Samples.assign(4000, 1);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+        auto planned = planning.CreateInstance(Bank::Guid{5});
+        planned->Start();
+        unsigned left = 0;
+        for (; left < 100 && planned->IsPlaying() && planned->GetTimelinePosition() < 480000; ++left) {
+            if (left == 10) planned->SetParameter(leave, 1);
+            planning.Render(heard.data(), 10);
+        }
+        if (left != 54) throw std::runtime_error("A transition was not decided 440 ms ahead but after " + std::to_string(left));
+    }
     // How long an event waits before it sounds depends on its scheduling mode:
     // not at all, two mix blocks, or 8192 frames.
     for (const auto& [mode, delay] : {std::pair{0u, 0u}, {1u, 20u}, {2u, 8192u}}) {

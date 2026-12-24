@@ -113,6 +113,18 @@ private:
     std::uint64_t plannedUntil{};
     bool ending{};
     bool fading{};
+    // Stopped without a fade. It sounds until 64 frames before the next mix
+    // block, where FMOD's next update would find it.
+    std::optional<std::uint64_t> cutTick;
+    // FMOD lays the timeline down 440 ms ahead, once per mix block. A transition
+    // is decided by the parameters of that moment, not by those of its own time.
+    struct Plan { std::uint64_t From; std::vector<float> Values; };
+    void plan();
+    void advance(std::uint32_t ticks, std::uint64_t clock, bool released);
+    std::vector<Bank::Guid> planParameters;
+    std::deque<Plan> plans;
+    std::uint64_t planTick{};
+    std::uint64_t planHorizon{};
 };
 }
 #endif
