@@ -1,4 +1,5 @@
 #include "OpenFmod/Audio/Voice.hpp"
+#include "OpenFmod/Audio/Signal/Simd.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <algorithm>
 #include <cmath>
@@ -117,6 +118,65 @@ std::array<float, 8> Voice::readFrame(std::uint64_t frame) {
     std::copy_n(converted.data() + offset, outputChannels, cached.Value.data());
     return cached.Value;
 }
+std::size_t Voice::mixStretch(float* stereo, std::size_t frames, float masterGain, double step) {
+    if (gainRemaining || fadePosition < settings.FadeInFrames || buffered < 2 || position < bufferBegin) return 0;
+    // Every frame and the one after it lie in the buffer, before the end and
+    // before a loop turns back.
+    auto last = std::min<std::uint64_t>(bufferBegin + buffered, endFrame);
+    if (settings.Repeats) last = std::min(last, settings.LoopEnd);
+    const auto limit = static_cast<double>(last) - 1;
+    const auto gain = currentGain * masterGain;
+    const auto* samples = converted.data();
+    const auto begin = bufferBegin;
+    auto at = position;
+    std::size_t count = 0;
+#ifdef OPENFMOD_SSE2
+    const auto gains = _mm_set1_ps(gain);
+    // Two frames at a time: both neighbours of each lie side by side.
+    if (outputChannels == 1) for (; count + 3 < frames; count += 4) {
+        const double places[4]{at, at + step, at + step + step, at + step + step + step};
+        if (!(places[3] < limit)) break;
+        __m128 pairs[2];
+        alignas(16) float fractions[4];
+        const float* from[4];
+        for (std::size_t index = 0; index < 4; ++index) {
+            const auto frame = static_cast<std::int64_t>(places[index]);
+            fractions[index] = static_cast<float>(places[index] - static_cast<double>(frame));
+            from[index] = samples + (frame - static_cast<std::int64_t>(begin));
+        }
+        for (std::size_t half = 0; half < 2; ++half) pairs[half] = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(),
+            reinterpret_cast<const __m64*>(from[2 * half])), reinterpret_cast<const __m64*>(from[2 * half + 1]));
+        const auto first = _mm_shuffle_ps(pairs[0], pairs[1], _MM_SHUFFLE(2, 0, 2, 0));
+        const auto second = _mm_shuffle_ps(pairs[0], pairs[1], _MM_SHUFFLE(3, 1, 3, 1));
+        const auto value = _mm_mul_ps(_mm_add_ps(first, _mm_mul_ps(_mm_sub_ps(second, first), _mm_load_ps(fractions))), gains);
+        _mm_storeu_ps(stereo + count, _mm_add_ps(_mm_loadu_ps(stereo + count), value));
+        at = places[3] + step;
+    }
+    else for (; count + 1 < frames; count += 2) {
+        const auto after = at + step;
+        if (!(after < limit)) break;
+        const auto one = static_cast<std::int64_t>(at), two = static_cast<std::int64_t>(after);
+        const auto a = _mm_loadu_ps(samples + 2 * (one - static_cast<std::int64_t>(begin)));
+        const auto b = _mm_loadu_ps(samples + 2 * (two - static_cast<std::int64_t>(begin)));
+        const auto first = _mm_movelh_ps(a, b), second = _mm_movehl_ps(b, a);
+        const auto x = static_cast<float>(at - static_cast<double>(one)), y = static_cast<float>(after - static_cast<double>(two));
+        const auto fraction = _mm_setr_ps(x, x, y, y);
+        const auto value = _mm_mul_ps(_mm_add_ps(first, _mm_mul_ps(_mm_sub_ps(second, first), fraction)), gains);
+        _mm_storeu_ps(stereo + 2 * count, _mm_add_ps(_mm_loadu_ps(stereo + 2 * count), value));
+        at = after + step;
+    }
+#endif
+    for (; count < frames && at < limit; ++count, at += step) {
+        const auto frame = static_cast<std::int64_t>(at);
+        const auto fraction = static_cast<float>(at - static_cast<double>(frame));
+        const auto* near = samples + outputChannels * (frame - static_cast<std::int64_t>(begin));
+        for (std::size_t channel = 0; channel < outputChannels; ++channel) {
+            stereo[count * outputChannels + channel] += (near[channel] + (near[channel + outputChannels] - near[channel]) * fraction) * gain;
+        }
+    }
+    position = at;
+    return count;
+}
 VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, float masterPitch) {
     if (frames && !stereo) throw FormatError("Missing voice output buffer");
     if (!std::isfinite(masterGain) || masterGain < 0) throw FormatError("Invalid master gain");
@@ -142,6 +202,8 @@ VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, fl
         return {output, settings.DelayFrames != 0 || frame < endFrame};
     }
     for (; output < frames; ++output) {
+        if (outputChannels <= 2) output += mixStretch(stereo + output * outputChannels, frames - output, masterGain, step);
+        if (output == frames) break;
         advanceLoop();
         if (position >= endFrame) return {output, false};
         const auto frame = static_cast<std::uint64_t>(position);

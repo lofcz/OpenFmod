@@ -43,6 +43,8 @@ private:
     void bufferFrames(std::uint64_t frame);
     double rateStep(float masterPitch) const;
     void advanceLoop();
+    // Resamples as far as the decoded frames reach; returns how many it wrote.
+    std::size_t mixStretch(float* stereo, std::size_t frames, float masterGain, double step);
     std::unique_ptr<IAudioSource> source;
     VoiceSettings settings;
     Format format;
