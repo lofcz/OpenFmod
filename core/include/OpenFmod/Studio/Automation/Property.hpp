@@ -13,6 +13,8 @@ struct AutomationInput {
     // Curves and envelopes are read once per mix block and stand still until
     // the next. Tick is of the begin of the block, and so far back it lies.
     double LagMilliseconds{};
+    // Equal numbers mean equal parameters; without one everything is evaluated.
+    std::uint64_t Revision{};
     double Held(double milliseconds) const { return milliseconds > LagMilliseconds ? milliseconds - LagMilliseconds : 0; }
 };
 class PropertyAutomation {

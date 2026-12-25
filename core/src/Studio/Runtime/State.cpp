@@ -47,7 +47,8 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
 AutomationInput EventState::Input() const {
     return {sampledPosition, [this](const auto& id) { return Parameters.GetValue(id); }, {},
         [this](const auto& id) { return controllerBlend(id, automationCursor); }, ending,
-        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, static_cast<double>(blockLag()) * timelineRate / 48};
+        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, static_cast<double>(blockLag()) * timelineRate / 48,
+        automationCursor.Sequence || !controllerOverrides.empty() ? 0 : ParameterState::Revision()};
 }
 void EventState::Start(const SoundStart& position) {
     if (!Available) throw FormatError("Event bank has been unloaded");

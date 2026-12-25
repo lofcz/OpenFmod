@@ -15,6 +15,9 @@ public:
     void SetValue(float value, bool immediate = false);
     void SetAutomaticValue(float value, bool immediate = false);
     void Advance(double seconds);
+    // Another number whenever any parameter of any system took another value.
+    static std::uint64_t Revision();
+    static void Touch();
 private:
     void assign(float value, bool immediate);
     std::shared_ptr<const Parameter> model;

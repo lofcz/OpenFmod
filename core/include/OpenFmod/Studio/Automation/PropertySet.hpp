@@ -36,6 +36,14 @@ private:
     };
     std::vector<Entry> entries;
     std::vector<Animated> automated;
+    // What the values were last evaluated with.
+    struct Evaluated {
+        std::uint64_t Revision{};
+        std::uint32_t Tick{};
+        double Milliseconds{};
+        float Tempo{};
+        bool Stopping{};
+    } evaluated;
     bool baseChanged{};
     bool modified{true};
 };

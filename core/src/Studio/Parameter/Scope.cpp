@@ -22,6 +22,7 @@ void ParameterScope::Inherit(const ParameterScope& parent, const Instrument& ins
         const auto local = entries.find(parameter.Parameter);
         if (outer != parent.entries.end() && local != entries.end() && local->second.Owned)
             local->second = Entry{outer->second.State, false};
+        ParameterState::Touch();
     }
 }
 void ParameterScope::Refresh(const Library& library) {

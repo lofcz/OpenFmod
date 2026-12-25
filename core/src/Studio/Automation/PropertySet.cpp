@@ -26,6 +26,11 @@ void PropertySet::Update(const AutomationInput& input, double milliseconds) {
     UpdateChanged(input, milliseconds);
 }
 bool PropertySet::UpdateChanged(const AutomationInput& input, double milliseconds) {
+    // Within a mix block the same inputs come many times. The time may differ
+    // by the rounding of its subtraction.
+    if (input.Revision && !baseChanged && evaluated.Revision == input.Revision && evaluated.Tick == input.Tick
+        && std::abs(evaluated.Milliseconds - milliseconds) < 1e-9 * (1 + milliseconds) && evaluated.Tempo == input.Tempo && evaluated.Stopping == input.Stopping) return false;
+    evaluated = {input.Revision, input.Tick, milliseconds, input.Tempo, input.Stopping};
     bool changed = baseChanged;
     if (baseChanged) {
         for (auto& entry : entries) if (entry.Automation == automated.size()) entry.Value = entry.Base;
@@ -51,10 +56,12 @@ void PropertySet::SetBase(std::uint32_t id, float value) {
     const auto found = index(id);
     if (found == entries.size()) throw FormatError("Unknown playback property");
     auto& entry = entries[found];
+    if (entry.Base != value) evaluated = {};
     baseChanged = baseChanged || (entry.Automation == automated.size() && entry.Base != value);
     entry.Base = value;
 }
 void PropertySet::Release(double milliseconds) {
+    evaluated = {};
     for (auto& active : automated) active.Instance.Release(milliseconds);
 }
 bool PropertySet::IsFinished(double milliseconds) const {
@@ -65,6 +72,7 @@ bool PropertySet::IsFinished(double milliseconds) const {
 PropertyInstance& PropertySet::requireInstance(std::uint32_t property) {
     const auto found = index(property);
     if (found == entries.size() || entries[found].Automation == automated.size()) throw FormatError("Unknown automated property audio input");
+    evaluated = {};
     return automated[entries[found].Automation].Instance;
 }
 void PropertySet::ProcessAudio(std::uint32_t property, const Bank::Guid& modulator, const float* samples, std::size_t count, double milliseconds) {

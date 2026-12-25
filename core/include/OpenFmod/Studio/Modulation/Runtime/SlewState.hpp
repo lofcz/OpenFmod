@@ -8,6 +8,7 @@ public:
     void Reset(float value);
     float Process(float target, double seconds);
     float GetValue() const;
+    bool IsInitialized() const { return initialized; }
 private:
     const Mapping* mapping;
     float ascendingSpeed;
