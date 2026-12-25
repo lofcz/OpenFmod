@@ -118,6 +118,20 @@ std::array<float, 8> Voice::readFrame(std::uint64_t frame) {
     std::copy_n(converted.data() + offset, outputChannels, cached.Value.data());
     return cached.Value;
 }
+VoiceProgress Voice::Skip(std::size_t frames, float masterPitch) {
+    const auto step = rateStep(masterPitch);
+    std::size_t output = static_cast<std::size_t>(std::min<std::uint64_t>(settings.DelayFrames, frames));
+    settings.DelayFrames -= output;
+    const auto playing = [&] { return settings.DelayFrames != 0 || settings.Repeats != 0 || position < endFrame; };
+    for (; output < frames; ++output) {
+        advanceLoop();
+        if (position >= endFrame) return {output, false};
+        if (fadePosition < settings.FadeInFrames) ++fadePosition;
+        if (gainRemaining) currentGain = --gainRemaining ? currentGain + gainIncrement : settings.Gain;
+        position += step;
+    }
+    return {frames, playing()};
+}
 std::size_t Voice::mixStretch(float* stereo, std::size_t frames, float masterGain, double step) {
     if (gainRemaining || fadePosition < settings.FadeInFrames || buffered < 2 || position < bufferBegin) return 0;
     // Every frame and the one after it lie in the buffer, before the end and

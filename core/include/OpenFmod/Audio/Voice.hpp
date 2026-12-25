@@ -26,6 +26,8 @@ class Voice {
 public:
     Voice(std::unique_ptr<IAudioSource> source, VoiceSettings settings, std::uint32_t outputRate, SpeakerMode outputLayout = SpeakerMode::Stereo);
     VoiceProgress Mix(float* stereo, std::size_t frames, float masterGain, float masterPitch = 1);
+    // The same way through the source without hearing it.
+    VoiceProgress Skip(std::size_t frames, float masterPitch = 1);
     void SetGain(float value);
     void SetPitch(float value);
     void Finish();

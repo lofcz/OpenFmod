@@ -17,6 +17,7 @@ public:
     float PannerGain() const { return bypassed ? 1.f : pannerGain; }
     void SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap>> sources);
     void Process(float* stereo, std::size_t frames) override;
+    bool Remembers() const override { return !std::holds_alternative<Audio::Panner>(unit); }
     Audio::SpeakerMode GetOutputLayout(Audio::SpeakerMode input) const override;
     void Process(const float* input, float* output, std::size_t frames, Audio::SpeakerMode inputLayout) override;
     void ProcessWithSidechain(float* stereo, std::size_t frames, const float* sidechain, std::size_t channels);

@@ -19,6 +19,24 @@ struct Graph::Bus {
             if (p->sibling) return p->sibling;
         return nullptr;
     }
+    // No voice here reaches anything: a fader on the way is shut, and nothing
+    // before it takes a copy or remembers what passed.
+    bool unheard() const {
+        for (const auto* bus = this; bus; bus = bus->parentBus) {
+            const auto passes = [](const std::vector<Processor>& chain) {
+                for (const auto& item : chain) {
+                    if (const auto send = std::get_if<std::shared_ptr<Send>>(&item)) { if ((*send)->Gain) return false; }
+                    else if (const auto transform = std::get_if<std::shared_ptr<IAudioTransform>>(&item)) { if ((*transform)->Remembers()) return false; }
+                    else return false;
+                }
+                return true;
+            };
+            if (!passes(bus->before)) return false;
+            if (bus->gain == 0) return true;
+            if (!passes(bus->after)) return false;
+        }
+        return false;
+    }
     Mixer mixer;
     SpeakerMode layout;
     std::optional<MixMatrix> routing;
@@ -219,7 +237,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
         auto& node = *entry.second;
         if (node.paused) { node.hasSignal = false; continue; }
         node.buffer.resize(frames * SpeakerChannels(node.layout));
-        node.hasSignal = node.mixer.render(node.buffer.data(), frames, false, RenderError);
+        node.hasSignal = node.mixer.render(node.buffer.data(), frames, node.unheard(), false, RenderError);
         if (!node.arriving.empty()) {
             if (!node.hasSignal) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
             const auto used = std::min(node.buffer.size(), node.arriving.size());
