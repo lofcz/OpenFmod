@@ -1,5 +1,6 @@
 #include "OpenFmod/Audio/Filters/ThreeBandEq.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Audio {
@@ -48,11 +49,44 @@ std::array<float, 8> ThreeBandEq::filter(std::size_t branch, std::array<float, 8
     for (std::size_t stage = 0; stage < stages; ++stage) branches[branch][stage].Process(input.data(), channels);
     return input;
 }
+void ThreeBandEq::processStereo(float* stereo, std::size_t frames) {
+    constexpr std::size_t size = 64;
+    std::array<float, 4 * size> outer; // Low band, then high band.
+    std::array<float, 2 * size> mid;
+    const auto stages = std::size_t{1} << settings.Slope;
+    const float sign = settings.Slope ? 1 : -1;
+    for (; frames; ) {
+        const auto count = std::min(frames, size);
+        for (std::size_t frame = 0; frame < count; ++frame) {
+            const auto left = stereo[2 * frame], right = stereo[2 * frame + 1];
+            outer[4 * frame] = outer[4 * frame + 2] = mid[2 * frame] = left;
+            outer[4 * frame + 1] = outer[4 * frame + 3] = mid[2 * frame + 1] = right;
+        }
+        for (std::size_t stage = 0; stage < stages; ++stage) Biquad::ProcessPair(branches[0][stage], branches[3][stage], outer.data(), count);
+        for (std::size_t branch = 1; branch < 3; ++branch) {
+            if (stages == 1) branches[branch][0].ProcessStereo(mid.data(), count);
+            else for (std::size_t stage = 0; stage < stages; stage += 2) Biquad::ProcessChain(branches[branch][stage], branches[branch][stage + 1], mid.data(), count);
+        }
+        for (std::size_t frame = 0; frame < count; ++frame) {
+            for (std::size_t index = 0; index < gains.size(); ++index) {
+                if (remaining[index]) gains[index] = --remaining[index] ? gains[index] + increments[index] : targets[index];
+            }
+            for (std::size_t channel = 0; channel < 2; ++channel) {
+                const float value = outer[4 * frame + channel] * gains[0] + mid[2 * frame + channel] * gains[1] * sign + outer[4 * frame + 2 + channel] * gains[2];
+                if (!std::isfinite(value)) throw FormatError("Nonfinite equalizer output");
+                stereo[2 * frame + channel] = value;
+            }
+        }
+        stereo += 2 * count;
+        frames -= count;
+    }
+}
 void ThreeBandEq::Process(float* stereo, std::size_t frames) { Process(stereo, frames, 2); }
 void ThreeBandEq::Process(float* stereo, std::size_t frames, std::size_t channels) {
     if (!channels || channels > 8 || frames > std::numeric_limits<std::size_t>::max() / channels || (frames && !stereo)) {
         throw FormatError("Invalid equalizer buffer");
     }
+    if (channels == 2) return processStereo(stereo, frames);
     for (std::size_t frame = 0; frame < frames; ++frame) {
         for (std::size_t index = 0; index < gains.size(); ++index) {
             if (remaining[index]) gains[index] = --remaining[index] ? gains[index] + increments[index] : targets[index];

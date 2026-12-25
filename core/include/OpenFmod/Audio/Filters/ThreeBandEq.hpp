@@ -17,6 +17,7 @@ public:
     void Process(float* samples, std::size_t frames, std::size_t channels);
 private:
     void configureFilters(std::uint32_t rampFrames);
+    void processStereo(float* stereo, std::size_t frames);
     std::array<float, 8> filter(std::size_t branch, std::array<float, 8> input, std::size_t channels);
     std::uint32_t sampleRate;
     ThreeBandSettings settings;

@@ -22,6 +22,15 @@ void MultibandEq::Process(float* stereo, std::size_t frames, std::size_t channel
     }
     for (auto& band : bands) {
         if (!band.Stages) continue;
+        if (channels == 2) {
+            std::size_t stage = 0;
+            for (; stage + 1 < band.Stages; stage += 2) Biquad::ProcessChain(band.Filters[stage], band.Filters[stage + 1], stereo, frames);
+            if (stage < band.Stages) band.Filters[stage].ProcessStereo(stereo, frames);
+            for (std::size_t sample = 0; sample < frames * 2; ++sample) {
+                if (!std::isfinite(stereo[sample])) throw FormatError("Nonfinite multiband equalizer output");
+            }
+            continue;
+        }
         for (std::size_t frame = 0; frame < frames; ++frame) {
             std::array<float, 8> value{};
             for (std::size_t channel = 0; channel < channels; ++channel) value[channel] = stereo[frame * channels + channel];
