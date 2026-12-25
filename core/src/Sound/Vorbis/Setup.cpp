@@ -83,7 +83,12 @@ std::shared_ptr<const Headers> SetupRegistry::Resolve(std::uint32_t rate, std::u
     auto& position = positions[{rate, channels}];
     const int modes = channels > 1 ? 2 : 1;
     while (position < 111 * modes) {
-        auto candidate = generate(rate, channels, position / modes - 10, position % modes);
+        // Banks are made at quality 30 as a rule, with the channels coupled.
+        // Asked first, it saves some eighty encoder setups; then -10 to 100.
+        const int step = position / modes;
+        const int quality = !step ? 30 : step <= 40 ? step - 11 : step - 10;
+        const int coupling = modes == 2 ? 1 - position % modes : 0;
+        auto candidate = generate(rate, channels, quality, coupling);
         const auto& packet = candidate->Packets[2];
         const auto actual = Binary::Crc32({reinterpret_cast<const char*>(packet.data()), packet.size()});
         const auto inserted = headers.emplace(std::array<std::uint32_t, 3>{rate, channels, actual}, std::move(candidate));
