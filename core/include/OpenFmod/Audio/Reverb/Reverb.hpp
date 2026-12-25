@@ -5,6 +5,7 @@
 #include "OpenFmod/Audio/Processing/IAudioProcessor.hpp"
 #include "OpenFmod/Audio/Reverb/Settings.hpp"
 #include <array>
+#include <tuple>
 namespace OpenFmod::Audio {
 class Reverb final : public IAudioProcessor {
 public:
@@ -16,6 +17,9 @@ public:
 private:
     void configure();
     float filterInput(float input, float fraction);
+    // Stereo while no setting slides, with the results of the general way.
+    void processSteady(float* stereo, std::size_t frames);
+    void processMuted(float* stereo, std::size_t frames);
     std::array<float, 8> reverberate(float input, float fraction, std::size_t channels);
     std::uint32_t rate;
     ReverbSettings settings;
@@ -37,7 +41,13 @@ private:
         float earlyGain{};
         float lateGain{};
         float dryGain{};
+        bool operator==(const Parameters& other) const {
+            return std::tie(inputDelays, earlyDelays, diffuserDelays, feedbackDelays, outputDelays, feedbackGains, damping, lowpass, diffusion, normalization, earlyGain, lateGain, dryGain)
+                == std::tie(other.inputDelays, other.earlyDelays, other.diffuserDelays, other.feedbackDelays, other.outputDelays, other.feedbackGains, other.damping, other.lowpass, other.diffusion, other.normalization, other.earlyGain, other.lateGain, other.dryGain);
+        }
     } parameters, previous;
+    // Something may still sound behind the predelay.
+    bool ringing{};
     std::array<float, 8> filtered{};
     Biquad shelf;
     std::array<float, 2> lowpassState{};

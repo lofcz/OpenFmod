@@ -1,4 +1,5 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
+#include "OpenFmod/Audio/Signal/Simd.hpp"
 #include "OpenFmod/Audio/Reverb/Reverb.hpp"
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,7 @@ void Reverb::Reset() {
     for (auto& line : diffusers) line.Reset();
     for (auto& line : feedback) line.Reset();
     filtered.fill(0);
+    ringing = false;
     lowpassState.fill(0);
     shelf.Reset();
     previous = parameters;
@@ -109,6 +111,93 @@ std::array<float, 8> Reverb::reverberate(float input, float fraction, std::size_
     }
     return output;
 }
+void Reverb::processMuted(float* stereo, std::size_t frames) {
+    auto delay = predelay.Open();
+    for (std::size_t frame = 0; frame < frames; ++frame, stereo += 2) {
+        const auto input = 0.0f + stereo[0] + stereo[1];
+        if (!std::isfinite(input)) throw FormatError("Nonfinite reverb input");
+        delay.Advance();
+        delay.Write(FlushSubnormal(filterInput(input, 0)));
+        for (std::size_t channel = 0; channel < 2; ++channel) stereo[channel] = stereo[channel] * parameters.dryGain + 0.0f;
+    }
+}
+#ifdef OPENFMOD_SSE2
+void Reverb::processSteady(float* stereo, std::size_t frames) {
+    const auto& p = parameters;
+    auto input = predelay.Open();
+    auto spread = earlySpread.Open();
+    DelayLine::Cells diffuse[2]{diffusers[0].Open(), diffusers[1].Open()};
+    DelayLine::Cells lines[8]{feedback[0].Open(), feedback[1].Open(), feedback[2].Open(), feedback[3].Open(),
+        feedback[4].Open(), feedback[5].Open(), feedback[6].Open(), feedback[7].Open()};
+    const auto late = _mm_set1_ps(p.lateGain), normalization = _mm_set1_ps(p.normalization), diffusion = _mm_set1_ps(p.diffusion);
+    const auto one = _mm_set1_ps(1);
+    __m128 gains[2], damping[2], keep[2], state[2];
+    for (std::size_t half = 0; half < 2; ++half) {
+        gains[half] = _mm_loadu_ps(p.feedbackGains.data() + 4 * half);
+        damping[half] = _mm_loadu_ps(p.damping.data() + 4 * half);
+        keep[half] = _mm_sub_ps(one, damping[half]);
+        state[half] = _mm_loadu_ps(filtered.data() + 4 * half);
+    }
+    bool finite = true;
+    for (std::size_t frame = 0; frame < frames; ++frame, stereo += 2) {
+        const auto sum = 0.0f + stereo[0] + stereo[1];
+        finite &= std::isfinite(sum);
+        input.Advance();
+        input.Write(FlushSubnormal(filterInput(sum, 0)));
+        auto early = input.Read(p.inputDelays[0] - 1) * p.earlyGain;
+        for (std::size_t index = 0; index < 2; ++index) {
+            auto& line = diffuse[index];
+            line.Advance();
+            const auto output = line.Read(p.diffuserDelays[index] - 1) - 0.63f * early;
+            line.Write(FlushSubnormal(early + 0.63f * output));
+            early = output;
+        }
+        spread.Advance();
+        spread.Write(FlushSubnormal(early));
+        alignas(16) float returned[8], fresh[8], mixed[8];
+        for (std::size_t index = 0; index < 8; ++index) {
+            lines[index].Advance();
+            returned[index] = lines[index].Read(p.feedbackDelays[index] - 1);
+            fresh[index] = input.Read(p.inputDelays[index + 1] - 1);
+        }
+        for (std::size_t half = 0; half < 2; ++half) {
+            const auto value = _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_load_ps(returned + 4 * half), gains[half]),
+                _mm_mul_ps(_mm_load_ps(fresh + 4 * half), late)), normalization);
+            state[half] = FlushSubnormal(_mm_add_ps(_mm_mul_ps(value, damping[half]), _mm_mul_ps(keep[half], state[half])));
+        }
+        // Butterflies over neighbours, then pairs, then halves.
+        const auto cross = [&](__m128& first, __m128& second) {
+            const auto a = first, b = second;
+            first = _mm_add_ps(a, _mm_mul_ps(diffusion, b));
+            second = _mm_sub_ps(b, _mm_mul_ps(diffusion, a));
+        };
+        auto a = _mm_shuffle_ps(state[0], state[1], _MM_SHUFFLE(2, 0, 2, 0));
+        auto b = _mm_shuffle_ps(state[0], state[1], _MM_SHUFFLE(3, 1, 3, 1));
+        cross(a, b);
+        auto c = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0));
+        auto d = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+        cross(c, d);
+        auto e = _mm_shuffle_ps(c, d, _MM_SHUFFLE(2, 0, 2, 0));
+        auto f = _mm_shuffle_ps(c, d, _MM_SHUFFLE(3, 1, 3, 1));
+        cross(e, f);
+        _mm_store_ps(mixed, FlushSubnormal(e));
+        _mm_store_ps(mixed + 4, FlushSubnormal(f));
+        for (std::size_t index = 0; index < 8; ++index) lines[index].Write(mixed[(index + 1) % 8]);
+        for (std::size_t channel = 0; channel < 2; ++channel) {
+            float earlyOutput = 0;
+            float lateOutput = 0;
+            for (std::size_t index = channel; index < 8; index += 2) {
+                earlyOutput += index ? spread.Read(p.earlyDelays[index - 1] - 1) : early;
+                lateOutput += lines[index].Read(p.outputDelays[index] - 1);
+            }
+            stereo[channel] = stereo[channel] * p.dryGain + (earlyOutput + lateOutput);
+            finite &= std::isfinite(stereo[channel]);
+        }
+    }
+    for (std::size_t half = 0; half < 2; ++half) _mm_storeu_ps(filtered.data() + 4 * half, state[half]);
+    if (!finite) throw FormatError("Nonfinite reverb signal");
+}
+#endif
 void Reverb::Process(float* stereo, std::size_t frames) { Process(stereo, frames, 2); }
 void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     if (!channels || channels > 8 || (frames && !samples) || frames > std::numeric_limits<std::size_t>::max() / channels) {
@@ -118,6 +207,13 @@ void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     // taps and filters are zero. Never skip a tail once processing has begun.
     const auto silent = [](float x) { return x == 0 && !std::signbit(x); };
     if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) return;
+    ringing |= frames && (parameters.earlyGain != 0 || parameters.lateGain != 0 || previous.earlyGain != 0 || previous.lateGain != 0);
+    if (channels == 2 && frames && previous == parameters) {
+        if (!ringing) return processMuted(samples, frames);
+#ifdef OPENFMOD_SSE2
+        return processSteady(samples, frames);
+#endif
+    }
     for (std::size_t frame = 0; frame < frames; ++frame) {
         float input = 0;
         for (std::size_t channel = 0; channel < channels; ++channel) {

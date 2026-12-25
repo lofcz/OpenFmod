@@ -45,6 +45,21 @@ public:
         if (delay >= values.size()) throw FormatError("Audio delay exceeds capacity");
         return delay < initialized ? values[(position + delay) & (values.size() - 1)] : 0;
     }
+    // Direct access for loops over many frames. All cells are valid then.
+    struct Cells {
+        float* Values;
+        std::size_t Mask;
+        std::size_t& Position;
+        void Write(float value) { Values[Position] = value; }
+        void Advance() { Position = (Position - 1) & Mask; }
+        float Read(std::size_t delay) const { return Values[(Position + delay) & Mask]; }
+    };
+    Cells Open() {
+        for (; initialized < values.size(); ++initialized) values[(position + initialized) & (values.size() - 1)] = 0;
+        written = true;
+        return {values.data(), values.size() - 1, position};
+    }
+    std::size_t Size() const { return values.size(); }
     void Reset() {
         position = 0;
         initialized = 1;
