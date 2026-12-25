@@ -22,7 +22,8 @@ struct PropertyModel {
     std::map<std::uint32_t, Property> Properties;
 };
 struct Project {
-    std::shared_ptr<const std::string> Storage;
+    /// Keeps the bank's bytes, which the samples point into.
+    std::shared_ptr<const void> Storage;
     Bank::Chunk Structure;
     Bank::Guid Id{};
     std::uint32_t Version{};
@@ -46,5 +47,7 @@ struct Project {
     std::map<Bank::Guid, PropertyModel<Modulation>> Modulators;
 };
 Project ReadProject(std::string bytes);
+/// The same for bytes that somebody else holds, such as a mapped file. They stay as they are while `storage` lives.
+Project ReadProject(std::shared_ptr<const void> storage, std::string_view data);
 }
 #endif

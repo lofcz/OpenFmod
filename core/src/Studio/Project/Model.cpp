@@ -38,9 +38,13 @@ TimelineResource readTimeline(std::string_view bytes, const Bank::Chunk& chunk) 
 }
 }
 Project ReadProject(std::string bytes) {
+    auto storage = std::make_shared<const std::string>(std::move(bytes));
+    const std::string_view data = *storage;
+    return ReadProject(std::move(storage), data);
+}
+Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) {
     Project result;
-    result.Storage = std::make_shared<const std::string>(std::move(bytes));
-    const std::string_view data = *result.Storage;
+    result.Storage = std::move(storage);
     result.Structure = Bank::ReadContainer(data);
     const auto& project = result.Structure.Require("LIST", "PROJ");
     Binary::Reader version(result.Structure.Require("FMT ").Data(data));
