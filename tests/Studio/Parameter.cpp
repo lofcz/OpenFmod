@@ -8,6 +8,8 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
 #include <array>
+#include <cmath>
+#include <vector>
 void CheckParameter() {
     using namespace TestData;
     OpenFmod::Studio::SlewState slew(2, 1);
@@ -361,6 +363,373 @@ void CheckParameter() {
         instance->Start();
         if (instance->GetDetails().Parameters.GetValue(heldParam.Id) != 5) {
             throw std::runtime_error("EventInstance held parameter did not update on restart");
+        }
+        instance->Stop(true);
+    }
+    // Parameter::Properties modulation (property ID 2): Oscillator LFO, tempo-synced LFO,
+    // Random (continuous, discrete, fallback RNG), AHDSR Envelope + Release, Hold lock,
+    // global & local end-to-end System::Render, and bank-unload lifetime safety.
+    {
+        using namespace OpenFmod::Studio;
+        const auto near = [](float left, float right) { return std::abs(left - right) < 0.0001f; };
+
+        Project modProject{};
+        modProject.Id = {30};
+        const OpenFmod::Bank::Guid unitMapId{31};
+        const OpenFmod::Bank::Guid range10MapId{32};
+        const OpenFmod::Bank::Guid discreteMapId{33};
+        modProject.Mappings.emplace(unitMapId, Mapping(unitMapId, {{0.0f, 0.0f}, {1.0f, 1.0f}}));
+        modProject.Mappings.emplace(range10MapId, Mapping(range10MapId, {{0.0f, 0.0f}, {1.0f, 10.0f}}));
+        modProject.Mappings.emplace(discreteMapId, Mapping(discreteMapId, {{0.0f, 0.0f}, {1.0f, 4.0f}}));
+
+        // 1 Hz bipolar sine LFO (clockLFO pattern): default 0.5, range [0, 1], depth 100%.
+        const OpenFmod::Bank::Guid localLfoModId{34};
+        Oscillator sineOsc{};
+        sineOsc.Waveform = 0;
+        sineOsc.Sync = 0;
+        sineOsc.Rate = 1.0f;
+        sineOsc.Depth = 100.0f;
+        sineOsc.Phase = 0.0f;
+        sineOsc.Direction = 0.0f;
+        sineOsc.Seed = 0;
+        auto& localLfoMod = modProject.Modulators[localLfoModId].Definition;
+        localLfoMod.Id = localLfoModId;
+        localLfoMod.Owner = {35};
+        localLfoMod.PropertyId = 2;
+        localLfoMod.ValueMode = 0;
+        localLfoMod.Parameters = sineOsc;
+
+        Property lfoProp{};
+        lfoProp.Id = 2;
+        lfoProp.Resolution = 2;
+        lfoProp.ValueType = 0;
+        lfoProp.MappingId = unitMapId;
+        lfoProp.Modulators = {localLfoModId};
+
+        Parameter localLfoParam{};
+        localLfoParam.Id = {35};
+        localLfoParam.Flags = 0;
+        localLfoParam.Type = 0;
+        localLfoParam.Name = "clockLFO";
+        localLfoParam.Minimum = 0.0f;
+        localLfoParam.Maximum = 1.0f;
+        localLfoParam.Default = 0.5f;
+        localLfoParam.Properties.emplace(2, lfoProp);
+        modProject.Parameters.emplace(localLfoParam.Id, localLfoParam);
+
+        Parameter globalLfoParam = localLfoParam;
+        globalLfoParam.Id = {36};
+        globalLfoParam.Flags = 1;
+        globalLfoParam.Name = "globalClockLFO";
+        modProject.Parameters.emplace(globalLfoParam.Id, globalLfoParam);
+
+        Parameter heldLfoParam = localLfoParam;
+        heldLfoParam.Id = {37};
+        heldLfoParam.Flags = 2;
+        heldLfoParam.Name = "heldClockLFO";
+        modProject.Parameters.emplace(heldLfoParam.Id, heldLfoParam);
+
+        // Tempo-synced unipolar saw-up LFO: 2 beats/cycle -> 2 Hz at 240 BPM, 1 Hz at 120 BPM.
+        const OpenFmod::Bank::Guid syncModId{38};
+        Oscillator syncOsc{};
+        syncOsc.Waveform = 3;
+        syncOsc.Sync = 1;
+        syncOsc.Rate = 2.0f;
+        syncOsc.Depth = 100.0f;
+        syncOsc.Phase = 0.0f;
+        syncOsc.Direction = 100.0f;
+        syncOsc.Seed = 0;
+        auto& syncMod = modProject.Modulators[syncModId].Definition;
+        syncMod.Id = syncModId;
+        syncMod.Owner = {39};
+        syncMod.PropertyId = 2;
+        syncMod.ValueMode = 0;
+        syncMod.Parameters = syncOsc;
+
+        Property syncProp{};
+        syncProp.Id = 2;
+        syncProp.Resolution = 2;
+        syncProp.ValueType = 0;
+        syncProp.MappingId = unitMapId;
+        syncProp.Modulators = {syncModId};
+
+        Parameter syncParam{};
+        syncParam.Id = {39};
+        syncParam.Name = "tempoLFO";
+        syncParam.Minimum = 0.0f;
+        syncParam.Maximum = 1.0f;
+        syncParam.Default = 0.0f;
+        syncParam.Properties.emplace(2, syncProp);
+        modProject.Parameters.emplace(syncParam.Id, syncParam);
+
+        // Continuous Random modulator (range [0, 10], default 5, amount 100%).
+        const OpenFmod::Bank::Guid randomModId{40};
+        auto& randomMod = modProject.Modulators[randomModId].Definition;
+        randomMod.Id = randomModId;
+        randomMod.Owner = {41};
+        randomMod.PropertyId = 2;
+        randomMod.ValueMode = 0;
+        randomMod.Parameters = RandomModulation{100.0f};
+
+        Property randomProp{};
+        randomProp.Id = 2;
+        randomProp.Resolution = 2;
+        randomProp.ValueType = 0;
+        randomProp.MappingId = range10MapId;
+        randomProp.Modulators = {randomModId};
+
+        Parameter randomParam{};
+        randomParam.Id = {41};
+        randomParam.Name = "randomParam";
+        randomParam.Minimum = 0.0f;
+        randomParam.Maximum = 10.0f;
+        randomParam.Default = 5.0f;
+        randomParam.Properties.emplace(2, randomProp);
+        modProject.Parameters.emplace(randomParam.Id, randomParam);
+
+        // Discrete Random modulator (range [0, 4], default 2, amount 100%).
+        Property discreteRandomProp{};
+        discreteRandomProp.Id = 2;
+        discreteRandomProp.Resolution = 2;
+        discreteRandomProp.ValueType = 0;
+        discreteRandomProp.MappingId = discreteMapId;
+        discreteRandomProp.Modulators = {randomModId};
+
+        Parameter discreteRandomParam{};
+        discreteRandomParam.Id = {42};
+        discreteRandomParam.Flags = 8;
+        discreteRandomParam.Name = "discreteRandom";
+        discreteRandomParam.Minimum = 0.0f;
+        discreteRandomParam.Maximum = 4.0f;
+        discreteRandomParam.Default = 2.0f;
+        discreteRandomParam.Properties.emplace(2, discreteRandomProp);
+        modProject.Parameters.emplace(discreteRandomParam.Id, discreteRandomParam);
+
+        // Noise Oscillator (waveform 5) to verify fallback RNG when no callback is provided.
+        const OpenFmod::Bank::Guid noiseModId{43};
+        Oscillator noiseOsc{};
+        noiseOsc.Waveform = 5;
+        noiseOsc.Sync = 0;
+        noiseOsc.Rate = 2.0f;
+        noiseOsc.Depth = 100.0f;
+        noiseOsc.Phase = 0.0f;
+        noiseOsc.Direction = 0.0f;
+        noiseOsc.Seed = 0;
+        auto& noiseMod = modProject.Modulators[noiseModId].Definition;
+        noiseMod.Id = noiseModId;
+        noiseMod.Owner = {44};
+        noiseMod.PropertyId = 2;
+        noiseMod.ValueMode = 0;
+        noiseMod.Parameters = noiseOsc;
+
+        Property noiseProp{};
+        noiseProp.Id = 2;
+        noiseProp.Resolution = 2;
+        noiseProp.ValueType = 0;
+        noiseProp.MappingId = unitMapId;
+        noiseProp.Modulators = {noiseModId};
+
+        Parameter noiseParam{};
+        noiseParam.Id = {44};
+        noiseParam.Name = "noiseLFO";
+        noiseParam.Minimum = 0.0f;
+        noiseParam.Maximum = 1.0f;
+        noiseParam.Default = 0.5f;
+        noiseParam.Properties.emplace(2, noiseProp);
+        modProject.Parameters.emplace(noiseParam.Id, noiseParam);
+
+        // AHDSR Envelope modulator (range [0, 10], default 0).
+        const OpenFmod::Bank::Guid envModId{45};
+        Envelope env{};
+        env.Initial = 0.0f;
+        env.Peak = 100.0f;
+        env.Sustain = 50.0f;
+        env.Final = 0.0f;
+        env.AttackMilliseconds = 100.0f;
+        env.HoldMilliseconds = 0.0f;
+        env.DecayMilliseconds = 100.0f;
+        env.ReleaseMilliseconds = 100.0f;
+        auto& envMod = modProject.Modulators[envModId].Definition;
+        envMod.Id = envModId;
+        envMod.Owner = {46};
+        envMod.PropertyId = 2;
+        envMod.ValueMode = 0;
+        envMod.Parameters = env;
+
+        Property envProp{};
+        envProp.Id = 2;
+        envProp.Resolution = 2;
+        envProp.ValueType = 0;
+        envProp.MappingId = range10MapId;
+        envProp.Modulators = {envModId};
+
+        Parameter envParam{};
+        envParam.Id = {46};
+        envParam.Name = "envParam";
+        envParam.Minimum = 0.0f;
+        envParam.Maximum = 10.0f;
+        envParam.Default = 0.0f;
+        envParam.Properties.emplace(2, envProp);
+        modProject.Parameters.emplace(envParam.Id, envParam);
+
+        // Layouts + Timeline (240 BPM) + Event
+        const OpenFmod::Bank::Guid timelineId{47};
+        auto& timeline = modProject.Timelines[timelineId];
+        timeline.Definition.Id = timelineId;
+        TempoMarker tempoMarker{};
+        tempoMarker.Numerator = 4;
+        tempoMarker.Denominator = 4;
+        tempoMarker.Position = 0;
+        tempoMarker.BeatsPerMinute = 240.0f;
+        timeline.Definition.Tempo.push_back(tempoMarker);
+
+        const auto addLayout = [&](OpenFmod::Bank::Guid layoutId, OpenFmod::Bank::Guid paramId) {
+            ParameterLayout layoutEntry{};
+            layoutEntry.Id = layoutId;
+            layoutEntry.ParameterId = paramId;
+            modProject.ParameterLayouts.emplace(layoutId, layoutEntry);
+        };
+        addLayout({50}, localLfoParam.Id);
+        addLayout({51}, globalLfoParam.Id);
+        addLayout({52}, heldLfoParam.Id);
+        addLayout({53}, syncParam.Id);
+        addLayout({54}, envParam.Id);
+
+        const OpenFmod::Bank::Guid modEventId{55};
+        auto& modEvent = modProject.Events[modEventId];
+        modEvent.Definition.Id = modEventId;
+        modEvent.Definition.Timeline = timelineId;
+        modEvent.Definition.MaximumInstances = 4;
+        modEvent.Definition.Flags = 3;
+        modEvent.Definition.ParameterLayouts = {{50}, {51}, {52}, {53}, {54}};
+
+        Library modLibrary;
+        modLibrary.Load(modProject);
+        ParameterScope modGlobals(modLibrary);
+        ParameterScope modScope(modLibrary, modEvent.Definition, modGlobals);
+
+        // Verify local LFO oscillation, target preservation, Revision bump, and Begin() reset.
+        modScope.Begin();
+        if (!near(modScope.GetValue(localLfoParam.Id), 0.5f) || modScope.GetTarget(localLfoParam.Id) != 0.5f) {
+            throw std::runtime_error("Initial LFO parameter value mismatch");
+        }
+        const auto revBeforeLfo = ParameterState::Revision();
+        modScope.Advance(0.25);
+        if (!near(modScope.GetValue(localLfoParam.Id), 1.0f) || modScope.GetTarget(localLfoParam.Id) != 0.5f
+            || ParameterState::Revision() == revBeforeLfo) {
+            throw std::runtime_error("LFO parameter did not reach quarter-cycle peak or bump revision");
+        }
+        // HoldValueDuringPlayback parameter locked on first nonzero Advance.
+        if (!near(modScope.GetValue(heldLfoParam.Id), 0.5f)) {
+            throw std::runtime_error("Held LFO parameter drifted during playback");
+        }
+        modScope.Advance(0.5);
+        if (!near(modScope.GetValue(localLfoParam.Id), 0.0f)) {
+            throw std::runtime_error("LFO parameter did not reach three-quarter-cycle trough");
+        }
+        modScope.SetValue(localLfoParam.Id, 0.8f);
+        if (modScope.GetTarget(localLfoParam.Id) != 0.8f || !near(modScope.GetValue(localLfoParam.Id), 0.3f)) {
+            throw std::runtime_error("SetValue did not shift LFO parameter center");
+        }
+        modScope.Begin();
+        if (!near(modScope.GetValue(localLfoParam.Id), 0.8f)) {
+            throw std::runtime_error("Begin did not reset LFO parameter phase");
+        }
+
+        // Verify tempo-synced LFO uses event timeline's 240 BPM and settles smoothly on SetTempo.
+        if (!near(modScope.GetValue(syncParam.Id), 0.0f)) {
+            throw std::runtime_error("Synced LFO did not start at zero");
+        }
+        modScope.Advance(0.125);
+        if (!near(modScope.GetValue(syncParam.Id), 0.25f)) {
+            throw std::runtime_error("Synced LFO did not run at event timeline tempo");
+        }
+        modScope.SetTempo(120.0f, 0);
+        if (!near(modScope.GetValue(syncParam.Id), 0.25f)) {
+            throw std::runtime_error("Synced LFO phase jumped on tempo change");
+        }
+        modScope.Advance(0.25);
+        if (!near(modScope.GetValue(syncParam.Id), 0.5f)) {
+            throw std::runtime_error("Synced LFO did not follow updated tempo");
+        }
+
+        // Verify AHDSR envelope progression and Release().
+        modScope.Begin();
+        if (!near(modScope.GetValue(envParam.Id), 0.0f)) throw std::runtime_error("Parameter envelope initial mismatch");
+        modScope.Advance(0.05);
+        if (!near(modScope.GetValue(envParam.Id), 5.0f)) throw std::runtime_error("Parameter envelope attack mismatch");
+        modScope.Advance(0.05);
+        if (!near(modScope.GetValue(envParam.Id), 10.0f)) throw std::runtime_error("Parameter envelope peak mismatch");
+        modScope.Advance(0.1);
+        if (!near(modScope.GetValue(envParam.Id), 5.0f)) throw std::runtime_error("Parameter envelope sustain mismatch");
+        modScope.Release();
+        modScope.Advance(0.05);
+        if (!near(modScope.GetValue(envParam.Id), 2.5f)) throw std::runtime_error("Parameter envelope release midpoint mismatch");
+        modScope.Advance(0.05);
+        if (!near(modScope.GetValue(envParam.Id), 0.0f)) throw std::runtime_error("Parameter envelope release final mismatch");
+
+        // Verify deterministic RandomModulation (continuous + restart re-roll + discrete).
+        std::size_t drawIndex = 0;
+        const std::array<float, 2> draws{0.75f, 0.25f};
+        auto drawFn = [&]() -> float { return draws[drawIndex++ % draws.size()]; };
+        ParameterState randState(modLibrary.Retain<Parameter>(randomParam.Id), randomParam.Default, modLibrary, drawFn);
+        if (!near(randState.GetValue(), 7.5f) || randState.GetTarget() != 5.0f) {
+            throw std::runtime_error("Continuous random parameter modulation mismatch");
+        }
+        randState.ResetModulation();
+        if (!near(randState.GetValue(), 2.5f) || randState.GetTarget() != 5.0f) {
+            throw std::runtime_error("Random parameter modulation did not reroll on reset");
+        }
+        ParameterState discreteHigh(modLibrary.Retain<Parameter>(discreteRandomParam.Id), discreteRandomParam.Default,
+            modLibrary, [] { return 0.99f; });
+        ParameterState discreteLow(modLibrary.Retain<Parameter>(discreteRandomParam.Id), discreteRandomParam.Default,
+            modLibrary, [] { return 0.0f; });
+        if (discreteHigh.GetValue() != 4.0f || discreteLow.GetValue() != 0.0f) {
+            throw std::runtime_error("Discrete random parameter modulation mismatch");
+        }
+
+        // Verify fallback RNG works without throwing when no random callback is passed.
+        ParameterState fallbackRand(modLibrary.Retain<Parameter>(randomParam.Id), randomParam.Default, modLibrary);
+        ParameterState fallbackNoise(modLibrary.Retain<Parameter>(noiseParam.Id), noiseParam.Default, modLibrary);
+        fallbackNoise.Advance(0.6);
+        if (!std::isfinite(fallbackRand.GetValue()) || fallbackRand.GetValue() < 0.0f || fallbackRand.GetValue() > 10.0f
+            || !std::isfinite(fallbackNoise.GetValue()) || fallbackNoise.GetValue() < 0.0f || fallbackNoise.GetValue() > 1.0f) {
+            throw std::runtime_error("Fallback RNG parameter modulation produced invalid value");
+        }
+
+        // Verify retained Mapping & Modulator definitions survive bank unload.
+        ParameterState retainedLfo(modLibrary.Retain<Parameter>(localLfoParam.Id), localLfoParam.Default, modLibrary);
+        modLibrary.Unload(modProject.Id);
+        retainedLfo.Advance(0.25);
+        if (!near(retainedLfo.GetValue(), 1.0f)) {
+            throw std::runtime_error("Modulated parameter state did not survive bank unload");
+        }
+
+        // End-to-end System::Render verification for both global and local LFO parameters.
+        System modSystem(1024);
+        modSystem.LoadBank(modProject);
+        auto instance = modSystem.CreateInstance(modEventId);
+        instance->Start();
+        if (!near(instance->GetDetails().Parameters.GetValue(localLfoParam.Id), 0.5f)
+            || !near(modSystem.GetContext().Globals.GetValue(globalLfoParam.Id), 0.5f)) {
+            throw std::runtime_error("System LFO parameters did not start at 0.5");
+        }
+        std::vector<float> renderBuf(512 * 2, 0.0f);
+        modSystem.Render(renderBuf.data(), 256);
+        if (!near(instance->GetDetails().Parameters.GetValue(localLfoParam.Id), 1.0f)
+            || !near(modSystem.GetContext().Globals.GetValue(globalLfoParam.Id), 1.0f)) {
+            throw std::runtime_error("System::Render did not advance local/global LFO parameters to peak");
+        }
+        modSystem.Render(renderBuf.data(), 512);
+        if (!near(instance->GetDetails().Parameters.GetValue(localLfoParam.Id), 0.0f)
+            || !near(modSystem.GetContext().Globals.GetValue(globalLfoParam.Id), 0.0f)) {
+            throw std::runtime_error("System::Render did not advance local/global LFO parameters to trough");
+        }
+        instance->Stop(true);
+        instance->Start();
+        if (!near(instance->GetDetails().Parameters.GetValue(localLfoParam.Id), 0.5f)
+            || !near(modSystem.GetContext().Globals.GetValue(globalLfoParam.Id), 0.0f)) {
+            throw std::runtime_error("Restarted EventInstance did not reset local LFO or disturbed global LFO");
         }
         instance->Stop(true);
     }
