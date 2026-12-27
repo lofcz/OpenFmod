@@ -2,6 +2,8 @@
 #include "OpenFmod/Studio/Automation/PropertySet.hpp"
 #include "OpenFmod/Studio/Automation/Resolver.hpp"
 #include "../Data/Writer.hpp"
+#include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <limits>
 void CheckAutomation() {
@@ -69,7 +71,80 @@ void CheckAutomation() {
     if (inactive.Weight != 0 || partial.Value != 8 || partial.Weight != 0.5f) {
         throw std::runtime_error("Empty automation lost transition weight");
     }
+    bool invalidWeightRejected = false;
     try { state.EvaluateTimeline(20, {TransitionBlend::FromCurrent, 1, 2, 0}); }
-    catch (const OpenFmod::FormatError&) { return; }
-    throw std::runtime_error("Invalid automation weight accepted");
+    catch (const OpenFmod::FormatError&) { invalidWeightRejected = true; }
+    if (!invalidWeightRejected) throw std::runtime_error("Invalid automation weight accepted");
+
+    // Extreme finite tension values must not overflow to +/-Inf or break
+    // monotonicity across any interpolation mode.
+    for (const auto type : {Interpolation::Exponential, Interpolation::Symmetric, Interpolation::Power}) {
+        for (const float tension : {-3e38f, -1e38f, -100.0f, -2.0f, 2.0f, 100.0f, 1e38f, 3e38f}) {
+            float previous = 0.0f;
+            for (int index = 0; index <= 20; ++index) {
+                const float value = Interpolate(0.0f, 100.0f, index / 20.0f, tension, type);
+                if (!std::isfinite(value) || value < previous || value > 100.0f) {
+                    throw std::runtime_error("Extreme tension broke interpolation finiteness or monotonicity");
+                }
+                previous = value;
+            }
+            const float wide = Interpolate(-3e38f, 3e38f, 0.5f, tension, type);
+            if (!std::isfinite(wide)) {
+                throw std::runtime_error("Wide-range interpolation overflowed on extreme tension");
+            }
+        }
+    }
+
+    // Curve must validate monotonic ordering across all points (including
+    // trailing points after the active segment and in GetTickRange).
+    const auto rejectCurve = [](auto action) {
+        try { action(); }
+        catch (const OpenFmod::FormatError&) { return; }
+        throw std::runtime_error("Unordered or nonfinite curve was accepted");
+    };
+    const auto floatCoord = [](float value) {
+        std::uint32_t bits{};
+        std::memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    };
+    Curve unorderedTrailing({}, {}, {
+        {0, 0.f, 0.f, Interpolation::Exponential},
+        {100, 10.f, 0.f, Interpolation::Exponential},
+        {50, 5.f, 0.f, Interpolation::Exponential}
+    });
+    rejectCurve([&] { static_cast<void>(unorderedTrailing.EvaluateTick(20)); });
+    rejectCurve([&] { static_cast<void>(unorderedTrailing.GetTickRange()); });
+
+    Curve unorderedHead({}, {}, {
+        {100, 10.f, 0.f, Interpolation::Exponential},
+        {50, 5.f, 0.f, Interpolation::Exponential}
+    });
+    rejectCurve([&] { static_cast<void>(unorderedHead.EvaluateTick(10)); });
+    rejectCurve([&] { static_cast<void>(unorderedHead.GetTickRange()); });
+
+    Curve unorderedParam({}, {}, {
+        {floatCoord(0.f), 0.f, 0.f, Interpolation::Exponential},
+        {floatCoord(10.f), 10.f, 0.f, Interpolation::Exponential},
+        {floatCoord(5.f), 5.f, 0.f, Interpolation::Exponential}
+    });
+    rejectCurve([&] { static_cast<void>(unorderedParam.Evaluate(2.f)); });
+
+    Curve trailingNanParam({}, {}, {
+        {floatCoord(0.f), 0.f, 0.f, Interpolation::Exponential},
+        {floatCoord(10.f), 10.f, 0.f, Interpolation::Exponential},
+        {floatCoord(std::numeric_limits<float>::quiet_NaN()), 5.f, 0.f, Interpolation::Exponential}
+    });
+    rejectCurve([&] { static_cast<void>(trailingNanParam.Evaluate(2.f)); });
+
+    Curve stepCurve({}, {}, {
+        {0, 1.f, 0.f, Interpolation::Exponential},
+        {10, 2.f, 0.f, Interpolation::Exponential},
+        {10, 8.f, 0.f, Interpolation::Exponential},
+        {20, 10.f, 0.f, Interpolation::Exponential}
+    });
+    const auto stepRange = stepCurve.GetTickRange();
+    if (stepRange.first != 0 || stepRange.second != 20
+        || stepCurve.EvaluateTick(5) != 1.5f || stepCurve.EvaluateTick(10) != 8.f) {
+        throw std::runtime_error("Valid monotonic step curve failed");
+    }
 }

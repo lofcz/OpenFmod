@@ -25,10 +25,17 @@ std::vector<Audio::SpatialListener> readListeners(const std::string& bytes) {
         const auto z = attributes[2];
         listener.Direction = std::atan2(x, z) * 57.295776f;
         listener.Rotation = std::atan2(attributes[6], attributes[8]) * 57.295776f;
-        listener.HorizontalDistance = std::sqrt(x * x + z * z);
-        listener.Distance = std::sqrt(x * x + y * y + z * z);
+        listener.HorizontalDistance = std::hypot(x, z);
+        listener.Distance = std::hypot(x, y, z);
+        if (!std::isfinite(listener.HorizontalDistance) || !std::isfinite(listener.Distance)) {
+            throw FormatError("Invalid spatial distance");
+        }
     }
-    for (auto& listener : listeners) listener.Weight = reader.Float();
+    for (auto& listener : listeners) {
+        const auto weight = reader.Float();
+        if (!std::isfinite(weight) || weight < 0) throw FormatError("Invalid listener weight");
+        listener.Weight = weight;
+    }
     for (std::size_t index = 0; index < 12; ++index) {
         if (!std::isfinite(reader.Float())) throw FormatError("Invalid absolute spatial attribute");
     }
@@ -65,7 +72,14 @@ Audio::PannerSettings PannerConfiguration(const std::vector<EffectParameter>& va
     if (lowFrequencyUpmix < 0 || lowFrequencyUpmix > 1) throw FormatError("Invalid low frequency upmix mode");
     result.LowFrequencyUpmix = lowFrequencyUpmix != 0;
     const auto overall = parameters.Get<std::string>(19);
-    if (!overall.empty() && overall.size() != 8) throw FormatError("Invalid overall gain data");
+    if (!overall.empty()) {
+        if (overall.size() != 8) throw FormatError("Invalid overall gain data");
+        Binary::Reader reader(overall);
+        const auto linear = reader.Float();
+        const auto additive = reader.Float();
+        reader.Finish();
+        if (!std::isfinite(linear) || !std::isfinite(additive)) throw FormatError("Invalid overall gain data");
+    }
     result.Layout = static_cast<Audio::SpeakerMode>(parameters.Get<std::int32_t>(20));
     result.HeightBlend = parameters.Get<float>(21);
     const auto range = parameters.Get<std::string>(22);

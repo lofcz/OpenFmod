@@ -1,4 +1,5 @@
 #include "OpenFmod/Sound/Vorbis/Decoder.hpp"
+#include "OpenFmod/Sound/Vorbis/LowRate.hpp"
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
@@ -171,5 +172,166 @@ void CheckVorbis() {
         try { OpenFmod::Sound::Vorbis::Decode(emptyChannels, registry); }
         catch (const OpenFmod::FormatError&) { rejected = true; }
         if (!rejected) throw std::runtime_error("Zero-channel Vorbis sample accepted");
+    }
+    // Low-rate bit-stream safety regression tests.
+    {
+        using namespace OpenFmod::Sound::Vorbis;
+        const auto expectFormatError = [](auto&& fn, const char* message) {
+            bool rejected = false;
+            try { fn(); }
+            catch (const OpenFmod::FormatError&) { rejected = true; }
+            if (!rejected) throw std::runtime_error(message);
+        };
+        struct BitPacker {
+            std::vector<unsigned char> Bytes;
+            std::size_t Position{};
+            void Write(std::uint32_t value, unsigned count) {
+                for (unsigned bit = 0; bit < count; ++bit, ++Position) {
+                    if (Position % 8 == 0) Bytes.push_back(0);
+                    if ((value >> bit) & 1u) Bytes.back() = static_cast<unsigned char>(Bytes.back() | (1u << (Position % 8)));
+                }
+            }
+        };
+        const auto makeSyntheticSetup = [](std::uint32_t numBooks, std::uint32_t floorMasterBook,
+            std::uint32_t residueEnd, std::uint32_t residueGroupBook, std::uint32_t residueBook,
+            std::uint32_t modeMapping = 0) {
+            BitPacker packer;
+            packer.Write(5, 8);
+            for (const char ch : std::string_view("vorbis")) packer.Write(static_cast<unsigned char>(ch), 8);
+            packer.Write(numBooks - 1, 8);
+            for (std::uint32_t book = 0; book < numBooks; ++book) {
+                packer.Write(0x564342, 24);
+                packer.Write(1, 16);
+                packer.Write(1, 24);
+                packer.Write(0, 1);
+                packer.Write(0, 1);
+                packer.Write(0, 5);
+                packer.Write(0, 4);
+            }
+            packer.Write(0, 6);
+            packer.Write(0, 16);
+            packer.Write(0, 6);
+            packer.Write(1, 16);
+            packer.Write(1, 5);
+            packer.Write(0, 4);
+            packer.Write(0, 3);
+            packer.Write(1, 2);
+            packer.Write(floorMasterBook, 8);
+            packer.Write(0, 8);
+            packer.Write(0, 8);
+            packer.Write(0, 2);
+            packer.Write(0, 4);
+            packer.Write(0, 6);
+            packer.Write(0, 16);
+            packer.Write(0, 24);
+            packer.Write(residueEnd, 24);
+            packer.Write(16, 24);
+            packer.Write(0, 6);
+            packer.Write(residueGroupBook, 8);
+            packer.Write(1, 3);
+            packer.Write(0, 1);
+            packer.Write(residueBook, 8);
+            packer.Write(0, 6);
+            packer.Write(0, 16);
+            packer.Write(0, 1);
+            packer.Write(0, 1);
+            packer.Write(0, 2);
+            packer.Write(0, 16);
+            packer.Write(0, 8);
+            packer.Write(0, 6);
+            packer.Write(1, 1);
+            packer.Write(0, 32);
+            packer.Write(modeMapping, 8);
+            packer.Write(1, 1);
+            return packer.Bytes;
+        };
+
+        const auto validRate = makeSyntheticSetup(3, 0, 128, 1, 2);
+        const auto validFloors = makeSyntheticSetup(2, 0, 128, 1, 1);
+        const auto combined = CombineSetup(validRate, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1);
+        if (combined.empty()) throw std::runtime_error("Valid synthetic setup failed to combine");
+
+        expectFormatError([&] { CombineSetup(validRate, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 0); },
+            "CombineSetup accepted zero channels");
+        expectFormatError([&] { CombineSetup(validRate, BlockSizes{0, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+            "CombineSetup accepted zero source block size");
+        expectFormatError([&] { CombineSetup(validRate, BlockSizes{256, 256}, validFloors, BlockSizes{2048, 256}, 1); },
+            "CombineSetup accepted inverted target block sizes");
+
+        std::vector<unsigned char> identification(30, 0);
+        for (const BlockSizes bad : {BlockSizes{0, 256}, BlockSizes{256, 0}, BlockSizes{300, 2048},
+            BlockSizes{32, 256}, BlockSizes{256, 16384}, BlockSizes{2048, 256}}) {
+            expectFormatError([&] { SetBlockSizes(identification, bad); }, "SetBlockSizes accepted invalid block sizes");
+        }
+        std::vector<unsigned char> shortId(29, 0);
+        expectFormatError([&] { SetBlockSizes(shortId, BlockSizes{256, 2048}); }, "SetBlockSizes accepted truncated header");
+
+        const auto underflowGroup = makeSyntheticSetup(3, 1, 128, 0, 2);
+        expectFormatError([&] { CombineSetup(underflowGroup, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+            "CombineSetup accepted underflowing residue group book");
+        const auto underflowBook = makeSyntheticSetup(3, 1, 128, 2, 0);
+        expectFormatError([&] { CombineSetup(underflowBook, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+            "CombineSetup accepted underflowing residue book");
+
+        const auto manyRateBooks = makeSyntheticSetup(200, 0, 128, 1, 2);
+        const auto manyFloorBooks = makeSyntheticSetup(100, 99, 128, 99, 99);
+        expectFormatError([&] { CombineSetup(manyRateBooks, BlockSizes{256, 256}, manyFloorBooks, BlockSizes{256, 2048}, 1); },
+            "CombineSetup silently truncated >256 combined codebooks");
+
+        const auto largeEnd = makeSyntheticSetup(3, 0, 0xFFFFFFu, 1, 2);
+        expectFormatError([&] { CombineSetup(largeEnd, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+            "CombineSetup silently truncated >24-bit scaled residue end");
+
+        const auto badMapping = makeSyntheticSetup(3, 0, 128, 1, 2, 5);
+        expectFormatError([&] { CombineSetup(badMapping, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+            "CombineSetup did not throw FormatError for out-of-range mode mapping");
+
+        {
+            BitPacker truncated;
+            truncated.Write(5, 8);
+            for (const char ch : std::string_view("vorbis")) truncated.Write(static_cast<unsigned char>(ch), 8);
+            truncated.Write(0, 8);
+            truncated.Write(0x564342, 24);
+            truncated.Write(16, 16);
+            truncated.Write(1000, 24);
+            truncated.Write(1, 1);
+            truncated.Write(0, 5);
+            truncated.Write(1000, 10);
+            truncated.Write(2, 4);
+            truncated.Write(0, 32);
+            truncated.Write(0, 32);
+            truncated.Write(15, 4);
+            truncated.Write(0, 1);
+            expectFormatError([&] { CombineSetup(truncated.Bytes, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+                "CombineSetup accepted truncated codebook lookup table");
+        }
+        {
+            BitPacker badCount;
+            badCount.Write(5, 8);
+            for (const char ch : std::string_view("vorbis")) badCount.Write(static_cast<unsigned char>(ch), 8);
+            badCount.Write(0, 8);
+            badCount.Write(0x564342, 24);
+            badCount.Write(1, 16);
+            badCount.Write(5, 24);
+            badCount.Write(1, 1);
+            badCount.Write(0, 5);
+            badCount.Write(7, 3);
+            expectFormatError([&] { CombineSetup(badCount.Bytes, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+                "CombineSetup accepted ordered codebook count exceeding entries");
+
+            BitPacker badLength;
+            badLength.Write(5, 8);
+            for (const char ch : std::string_view("vorbis")) badLength.Write(static_cast<unsigned char>(ch), 8);
+            badLength.Write(0, 8);
+            badLength.Write(0x564342, 24);
+            badLength.Write(1, 16);
+            badLength.Write(4, 24);
+            badLength.Write(1, 1);
+            badLength.Write(31, 5);
+            badLength.Write(0, 3);
+            badLength.Write(4, 3);
+            expectFormatError([&] { CombineSetup(badLength.Bytes, BlockSizes{256, 256}, validFloors, BlockSizes{256, 2048}, 1); },
+                "CombineSetup accepted ordered codebook codeword length > 32");
+        }
     }
 }

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <vector>
 namespace OpenFmod::Audio {
 Mixer::Mixer(std::uint32_t rate, SpeakerMode layout, Access access) : rate(rate), layout(layout), channels(Speakers(layout).GetChannels()) {
     if (!rate) throw FormatError("Invalid output sample rate");
@@ -91,23 +93,27 @@ void Mixer::Render(float* stereo, std::size_t frames) {
 bool Mixer::render(float* stereo, std::size_t frames, bool unheard, bool clearSilence,
                    const std::function<void(const char*)>& onError) {
     if (frames > std::numeric_limits<std::size_t>::max() / channels || (frames && !stereo)) throw FormatError("Invalid mixer output buffer");
-    const auto lock = lockAccess();
-    if (frames && (clearSilence || !voices.empty())) std::fill_n(stereo, frames * channels, 0.0f);
-    if (voices.empty()) return false;
-    for (auto iterator = voices.begin(); iterator != voices.end();) {
-        try {
-            auto& voice = iterator->second;
-            if (!(unheard ? voice.Skip(frames, pitch) : voice.Mix(stereo, frames, gain, pitch)).Playing) iterator = voices.erase(iterator);
-            else ++iterator;
-        } catch (const FormatError& error) {
-            if (!onError) throw;
-            iterator = voices.erase(iterator);
-            onError(error.what());
+    std::vector<std::string> errors;
+    {
+        const auto lock = lockAccess();
+        if (frames && (clearSilence || !voices.empty())) std::fill_n(stereo, frames * channels, 0.0f);
+        if (voices.empty()) return false;
+        for (auto iterator = voices.begin(); iterator != voices.end();) {
+            try {
+                auto& voice = iterator->second;
+                if (!(unheard ? voice.Skip(frames, pitch) : voice.Mix(stereo, frames, gain, pitch)).Playing) iterator = voices.erase(iterator);
+                else ++iterator;
+            } catch (const FormatError& error) {
+                if (!onError) throw;
+                iterator = voices.erase(iterator);
+                errors.emplace_back(error.what());
+            }
+        }
+        for (std::size_t index = 0; index < frames * channels; ++index) {
+            if (!std::isfinite(stereo[index])) throw FormatError("Nonfinite mixer output");
         }
     }
-    for (std::size_t index = 0; index < frames * channels; ++index) {
-        if (!std::isfinite(stereo[index])) throw FormatError("Nonfinite mixer output");
-    }
+    for (const auto& message : errors) if (onError) onError(message.c_str());
     return true;
 }
 }

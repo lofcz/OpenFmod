@@ -20,6 +20,7 @@ Event ReadEvent(std::string_view bytes, bool legacy134) {
         Binary::Reader entry(bytes);
         const std::string name(entry.Read(entry.Compact()));
         const auto value = entry.Float();
+        if (!std::isfinite(value)) throw FormatError("Nonfinite numeric event property");
         if (!result.NumericProperties.emplace(name, value).second) throw FormatError("Duplicate numeric event property");
         entry.Finish();
     }

@@ -42,6 +42,12 @@ private:
     std::size_t* rewinds{};
     std::size_t position{};
 };
+class FailingSource final : public OpenFmod::Audio::IAudioSource {
+public:
+    OpenFmod::Audio::Format GetFormat() const override { return {4, 2, 4}; }
+    std::size_t Read(float*, std::size_t) override { return 0; }
+    void Seek(std::uint64_t) override {}
+};
 }
 void CheckMixer() {
     {
@@ -293,4 +299,24 @@ void CheckMixer() {
     result.resize(16384);
     mixer.Render(result.data(), 8192);
     if (rewinds) throw std::runtime_error("Resampling rewound a sequential audio stream");
+
+    // Synchronized Mixer::render() must release its mutex before invoking onError.
+    {
+        Graph synchronized(4, Mixer::Access::Synchronized);
+        const auto bus = synchronized.AddBus(0);
+        auto& busMixer = synchronized.GetMixer(bus);
+        const auto survivor = busMixer.Play(std::make_unique<Signal>(std::vector<float>(16, 1.0f)));
+        busMixer.Play(std::make_unique<FailingSource>());
+        bool callbackInvoked = false;
+        synchronized.RenderError = [&](const char* message) {
+            callbackInvoked = message && *message != '\0';
+            busMixer.SetPitch(0.5f);
+            busMixer.Stop(survivor);
+        };
+        std::array<float, 8> output{};
+        synchronized.Render(output.data(), 4);
+        if (!callbackInvoked || busMixer.GetPitch() != 0.5f || busMixer.IsPlaying(survivor)) {
+            throw std::runtime_error("Synchronized Mixer::render() onError callback did not run or failed to access Mixer");
+        }
+    }
 }

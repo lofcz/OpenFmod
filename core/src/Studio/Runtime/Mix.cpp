@@ -52,8 +52,13 @@ void EventState::sampleBlock() {
 }
 void EventState::updateMix(const AutomationInput& input, double milliseconds) {
     if (EventProperties) {
-        EventProperties->Update(input, milliseconds);
+        const bool changed = EventProperties->UpdateChanged(input, milliseconds);
         MaximumDistance = EventProperties->Get(31);
+        if (Routing && (changed || milliseconds == 0.)) {
+            for (const auto& panner : Context->Buses.GetPanners(Routing->Scope)) {
+                panner->SetEventMaximumDistance(MaximumDistance);
+            }
+        }
     }
     for (auto& effect : EffectProperties) effect->Update(input, milliseconds);
     for (auto& [id, properties] : mix) {

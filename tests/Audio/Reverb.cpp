@@ -1,6 +1,8 @@
 #include "OpenFmod/Audio/Reverb/Reverb.hpp"
+#include "OpenFmod/Binary/Reader.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -173,5 +175,81 @@ void CheckReverb() {
         split.Process(midB.data(), 1);
         split.Process(midB.data() + 2, 4095);
         if (midA != midB) throw std::runtime_error("Reverb low-shelf frequency change depends on block boundaries");
+    }
+
+    // Muted reverb must reject nonfinite inputs and nonfinite dry outputs cleanly.
+    {
+        const auto expectNonfiniteRejected = [](auto&& fn, const char* message) {
+            bool rejected = false;
+            try { fn(); }
+            catch (const OpenFmod::FormatError&) { rejected = true; }
+            if (!rejected) throw std::runtime_error(message);
+        };
+        ReverbSettings mutedSettings;
+        mutedSettings.DryDecibels = 20;
+        mutedSettings.WetDecibels = -80;
+        Reverb muted(48000, mutedSettings);
+        std::vector<float> prime(512, -0.0f);
+        muted.Process(prime.data(), 256);
+
+        std::vector<float> dryCancelOverflow{2e38f, -2e38f, 0.25f, -0.25f};
+        expectNonfiniteRejected([&] { muted.Process(dryCancelOverflow.data(), 2); },
+            "Muted reverb allowed cancelling nonfinite dry output");
+        std::vector<float> drySingleOverflow{2e38f, 0.0f};
+        expectNonfiniteRejected([&] { muted.Process(drySingleOverflow.data(), 1); },
+            "Muted reverb allowed single-channel nonfinite dry output");
+        std::vector<float> nanInput{std::numeric_limits<float>::quiet_NaN(), 0.0f};
+        expectNonfiniteRejected([&] { muted.Process(nanInput.data(), 1); },
+            "Muted reverb accepted NaN input");
+        std::vector<float> clean{0.25f, -0.25f};
+        muted.Process(clean.data(), 1);
+        if (!std::isfinite(clean[0]) || !std::isfinite(clean[1]) || std::abs(clean[0] - 2.5f) > 1e-4f || std::abs(clean[1] + 2.5f) > 1e-4f) {
+            throw std::runtime_error("Muted reverb state corrupted after rejecting nonfinite block");
+        }
+    }
+
+    // Steady-state reverb must reject nonfinite inputs before mutating delay lines or filter state.
+    {
+        const auto expectNonfiniteRejected = [](auto&& fn, const char* message) {
+            bool rejected = false;
+            try { fn(); }
+            catch (const OpenFmod::FormatError&) { rejected = true; }
+            if (!rejected) throw std::runtime_error(message);
+        };
+        ReverbSettings steadySettings;
+        steadySettings.DryDecibels = 20;
+        steadySettings.WetDecibels = 0;
+        Reverb tested(48000, steadySettings), reference(48000, steadySettings);
+        std::vector<float> warmup(512, 0.0f);
+        warmup[0] = warmup[1] = 0.5f;
+        auto warmupRef = warmup;
+        tested.Process(warmup.data(), 256);
+        reference.Process(warmupRef.data(), 256);
+
+        std::vector<float> withNan{0.25f, 0.25f, std::numeric_limits<float>::quiet_NaN(), 0.0f};
+        expectNonfiniteRejected([&] { tested.Process(withNan.data(), 2); },
+            "Steady reverb accepted NaN input");
+        std::vector<float> withInf{0.25f, 0.25f, std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
+        expectNonfiniteRejected([&] { tested.Process(withInf.data(), 2); },
+            "Steady reverb accepted infinite input");
+        std::vector<float> withSumOverflow{0.25f, 0.25f, 2e38f, 2e38f};
+        expectNonfiniteRejected([&] { tested.Process(withSumOverflow.data(), 2); },
+            "Steady reverb accepted overflowing channel sum");
+        std::vector<float> withDryOverflow{0.25f, 0.25f, 2e38f, -2e38f};
+        expectNonfiniteRejected([&] { tested.Process(withDryOverflow.data(), 2); },
+            "Steady reverb accepted overflowing dry output");
+
+        std::vector<float> afterTested(1024, 0.0f);
+        afterTested[0] = 0.125f;
+        afterTested[1] = -0.125f;
+        auto afterReference = afterTested;
+        tested.Process(afterTested.data(), 512);
+        reference.Process(afterReference.data(), 512);
+        for (const float sample : afterTested) {
+            if (!std::isfinite(sample)) throw std::runtime_error("Steady reverb state poisoned by rejected nonfinite call");
+        }
+        if (afterTested != afterReference) {
+            throw std::runtime_error("Steady reverb mutated delay or filter state on rejected nonfinite call");
+        }
     }
 }

@@ -115,18 +115,39 @@ std::array<float, 8> Reverb::reverberate(float input, float fraction, std::size_
     return output;
 }
 void Reverb::processMuted(float* stereo, std::size_t frames) {
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const auto left = stereo[frame * 2];
+        const auto right = stereo[frame * 2 + 1];
+        if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(0.0f + left + right)) {
+            throw FormatError("Nonfinite reverb input");
+        }
+        if (!std::isfinite(left * parameters.dryGain + 0.0f) || !std::isfinite(right * parameters.dryGain + 0.0f)) {
+            throw FormatError("Nonfinite reverb output");
+        }
+    }
     auto delay = predelay.Open();
     for (std::size_t frame = 0; frame < frames; ++frame, stereo += 2) {
         const auto input = 0.0f + stereo[0] + stereo[1];
-        if (!std::isfinite(input)) throw FormatError("Nonfinite reverb input");
+        const auto filteredInput = FlushSubnormal(filterInput(input, 0));
+        if (!std::isfinite(filteredInput)) throw FormatError("Nonfinite reverb output");
         delay.Advance();
-        delay.Write(FlushSubnormal(filterInput(input, 0)));
+        delay.Write(filteredInput);
         for (std::size_t channel = 0; channel < 2; ++channel) stereo[channel] = stereo[channel] * parameters.dryGain + 0.0f;
     }
 }
 #ifdef OPENFMOD_SSE2
 void Reverb::processSteady(float* stereo, std::size_t frames) {
     const auto& p = parameters;
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const auto left = stereo[frame * 2];
+        const auto right = stereo[frame * 2 + 1];
+        if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(0.0f + left + right)) {
+            throw FormatError("Nonfinite reverb input");
+        }
+        if (!std::isfinite(left * p.dryGain) || !std::isfinite(right * p.dryGain)) {
+            throw FormatError("Nonfinite reverb output");
+        }
+    }
     auto input = predelay.Open();
     auto spread = earlySpread.Open();
     DelayLine::Cells diffuse[2]{diffusers[0].Open(), diffusers[1].Open()};
@@ -144,9 +165,10 @@ void Reverb::processSteady(float* stereo, std::size_t frames) {
     bool finite = true;
     for (std::size_t frame = 0; frame < frames; ++frame, stereo += 2) {
         const auto sum = 0.0f + stereo[0] + stereo[1];
-        finite &= std::isfinite(sum);
+        const auto filteredInput = FlushSubnormal(filterInput(sum, 0));
+        finite &= std::isfinite(filteredInput);
         input.Advance();
-        input.Write(FlushSubnormal(filterInput(sum, 0)));
+        input.Write(filteredInput);
         auto early = input.Read(p.inputDelays[0] - 1) * p.earlyGain;
         for (std::size_t index = 0; index < 2; ++index) {
             auto& line = diffuse[index];
@@ -197,8 +219,8 @@ void Reverb::processSteady(float* stereo, std::size_t frames) {
             finite &= std::isfinite(stereo[channel]);
         }
     }
+    if (!finite) throw FormatError("Nonfinite reverb output");
     for (std::size_t half = 0; half < 2; ++half) _mm_storeu_ps(filtered.data() + 4 * half, state[half]);
-    if (!finite) throw FormatError("Nonfinite reverb signal");
 }
 #endif
 void Reverb::Process(float* stereo, std::size_t frames) { Process(stereo, frames, 2); }
@@ -210,11 +232,14 @@ void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
     // taps and filters are zero. Never skip a tail once processing has begun.
     const auto silent = [](float x) { return x == 0 && !std::signbit(x); };
     if (frames && !predelay.HasWritten() && std::all_of(samples, samples + frames * channels, silent)) return;
-    ringing |= frames && (parameters.earlyGain != 0 || parameters.lateGain != 0 || previous.earlyGain != 0 || previous.lateGain != 0);
+    const bool willRing = ringing
+        || (frames && (parameters.earlyGain != 0 || parameters.lateGain != 0 || previous.earlyGain != 0 || previous.lateGain != 0));
     if (channels == 2 && frames && previous == parameters) {
-        if (!ringing) return processMuted(samples, frames);
+        if (!willRing) return processMuted(samples, frames);
 #ifdef OPENFMOD_SSE2
-        return processSteady(samples, frames);
+        processSteady(samples, frames);
+        ringing = willRing;
+        return;
 #endif
     }
     for (std::size_t frame = 0; frame < frames; ++frame) {
@@ -224,6 +249,17 @@ void Reverb::Process(float* samples, std::size_t frames, std::size_t channels) {
             if (!std::isfinite(value)) throw FormatError("Nonfinite reverb input");
             input += value;
         }
+        if (!std::isfinite(input)) throw FormatError("Nonfinite reverb input");
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            if (!std::isfinite(samples[frame * channels + channel] * parameters.dryGain)) {
+                throw FormatError("Nonfinite reverb output");
+            }
+        }
+    }
+    ringing = willRing;
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        float input = 0;
+        for (std::size_t channel = 0; channel < channels; ++channel) input += samples[frame * channels + channel];
         const auto wet = reverberate(input, static_cast<float>(frame) / frames, channels);
         for (std::size_t channel = 0; channel < channels; ++channel) {
             auto& value = samples[frame * channels + channel];

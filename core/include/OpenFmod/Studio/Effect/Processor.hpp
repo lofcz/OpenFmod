@@ -14,6 +14,7 @@ public:
     void SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames = 0);
     void SetBypassed(bool value);
     void SetPannerBlend(float value);
+    void SetEventMaximumDistance(float distance);
     float PannerGain() const { return bypassed ? 1.f : pannerGain; }
     void SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap>> sources);
     void Process(float* stereo, std::size_t frames) override;
@@ -23,7 +24,7 @@ public:
     void ProcessWithSidechain(float* stereo, std::size_t frames, const float* sidechain, std::size_t channels);
 private:
     using Unit = std::variant<Audio::Compressor, Audio::Reverb, Audio::Panner, Audio::ThreeBandEq, Audio::MultibandEq, StandardEffect>;
-    void setParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames, bool applyBlendOverride);
+    void setParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames, bool applyOverrides);
     void prepareSidechain(std::size_t frames);
     static Unit create(const Effect& effect, std::uint32_t sampleRate);
     std::vector<EffectParameter> parameters;
@@ -32,6 +33,7 @@ private:
     Audio::SpeakerMode downmixLayout{Audio::SpeakerMode::Stereo};
     bool bypassed{};
     std::optional<float> pannerBlend;
+    std::optional<float> eventMaximumDistance;
     float pannerGain{1};
     bool sidechainEnabled{};
     std::vector<std::shared_ptr<Audio::SignalTap>> sidechains;

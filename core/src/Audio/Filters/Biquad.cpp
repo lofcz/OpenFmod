@@ -90,6 +90,7 @@ __m128 loadStereo(const float* from) { return _mm_loadl_pi(_mm_setzero_ps(), rei
 }
 #endif
 void Biquad::ProcessStereo(float* stereo, std::size_t frames) {
+    if (frames && !stereo) throw FormatError("Invalid filter channel buffer");
     std::size_t frame = 0;
     for (; frame < frames && remaining; ++frame) Process(stereo + 2 * frame, 2);
 #ifdef OPENFMOD_SSE2
@@ -103,6 +104,7 @@ void Biquad::ProcessStereo(float* stereo, std::size_t frames) {
 #endif
 }
 void Biquad::ProcessPair(Biquad& first, Biquad& second, float* quads, std::size_t frames) {
+    if (frames && !quads) throw FormatError("Invalid filter channel buffer");
     std::size_t frame = 0;
     const auto single = [&] {
         first.Process(quads + 4 * frame, 2);
@@ -119,6 +121,7 @@ void Biquad::ProcessPair(Biquad& first, Biquad& second, float* quads, std::size_
 #endif
 }
 void Biquad::ProcessChain(Biquad& first, Biquad& second, float* stereo, std::size_t frames) {
+    if (frames && !stereo) throw FormatError("Invalid filter channel buffer");
 #ifdef OPENFMOD_SSE2
     if (frames > 1 && !first.remaining && !second.remaining) {
         // The second filter runs one frame behind the first.

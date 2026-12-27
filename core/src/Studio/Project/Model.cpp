@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Effect/Configuration.hpp"
+#include <cmath>
 #include <set>
 namespace OpenFmod::Studio {
 namespace {
@@ -162,6 +163,10 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                     const auto effect = result.Effects.find(item.Id);
                     if (effect == result.Effects.end() || effect->second.Type != 27) continue;
                     const auto settings = PannerConfiguration(effect->second.Parameters);
+                    if (!std::isfinite(settings.MinimumDistance) || !std::isfinite(settings.MaximumDistance)
+                        || settings.MinimumDistance < 0 || settings.MaximumDistance < settings.MinimumDistance) {
+                        throw FormatError("Invalid legacy panner attenuation range");
+                    }
                     event.MinimumDistance = settings.MinimumDistance;
                     event.MaximumDistance = settings.MaximumDistance;
                 }

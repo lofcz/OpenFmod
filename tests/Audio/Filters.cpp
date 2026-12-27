@@ -154,6 +154,26 @@ void CheckFilters() {
     for (std::size_t i = 1; i < stereo.size(); i += 2) {
         if (stereo[i] != 0) throw std::runtime_error("Equalizer leaks between channels");
     }
+    {
+        const auto expectNullRejected = [](auto&& fn, const char* message) {
+            bool rejected = false;
+            try { fn(); }
+            catch (const OpenFmod::FormatError&) { rejected = true; }
+            if (!rejected) throw std::runtime_error(message);
+        };
+        Biquad single, second;
+        single.Configure(DesignPassFilter(48000, 1000, 0.7f, false));
+        second.Configure(DesignPassFilter(48000, 2000, 0.7f, true));
+        single.ProcessStereo(nullptr, 0);
+        Biquad::ProcessPair(single, second, nullptr, 0);
+        Biquad::ProcessChain(single, second, nullptr, 0);
+        expectNullRejected([&] { single.ProcessStereo(nullptr, 4); }, "Biquad::ProcessStereo accepted null buffer");
+        expectNullRejected([&] { Biquad::ProcessPair(single, second, nullptr, 4); }, "Biquad::ProcessPair accepted null buffer");
+        expectNullRejected([&] { Biquad::ProcessChain(single, second, nullptr, 4); }, "Biquad::ProcessChain accepted null buffer");
+        single.Configure(DesignPassFilter(48000, 1500, 0.7f, false), 8);
+        expectNullRejected([&] { single.ProcessStereo(nullptr, 4); }, "Ramping Biquad::ProcessStereo accepted null buffer");
+        expectNullRejected([&] { Biquad::ProcessPair(single, second, nullptr, 4); }, "Ramping Biquad::ProcessPair accepted null buffer");
+    }
     ThreeBandSettings invalid;
     invalid.Slope = 3;
     try { isolated.Configure(invalid); }

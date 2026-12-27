@@ -1,6 +1,8 @@
 #include "OpenFmod/Studio/Effect/Processor.hpp"
 #include <type_traits>
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 namespace OpenFmod::Studio {
 namespace {
@@ -46,15 +48,41 @@ void EffectProcessor::SetPannerBlend(float value) {
     setParameter(17, value, 0, false);
     pannerBlend = value;
 }
+void EffectProcessor::SetEventMaximumDistance(float distance) {
+    if (!std::holds_alternative<Audio::Panner>(unit) || parameters.size() != 24) return;
+    const auto* overrideRange = std::get_if<bool>(&parameters[23]);
+    if (!overrideRange || *overrideRange) return;
+    const auto* range = std::get_if<std::string>(&parameters[22]);
+    if (range && range->size() == 8) {
+        std::string updatedRange = *range;
+        std::uint32_t bits{};
+        std::memcpy(&bits, &distance, sizeof(bits));
+        for (std::size_t index = 0; index < 4; ++index) {
+            updatedRange[4 + index] = static_cast<char>((bits >> (index * 8)) & 0xffu);
+        }
+        setParameter(22, std::move(updatedRange), 0, false);
+        parameters[13] = distance;
+    } else {
+        setParameter(13, distance, 0, false);
+    }
+    eventMaximumDistance = distance;
+}
 void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames) {
     setParameter(index, std::move(value), rampFrames, true);
 }
-void EffectProcessor::setParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames, bool applyBlendOverride) {
+void EffectProcessor::setParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames, bool applyOverrides) {
     if (index >= parameters.size()) throw FormatError("Unknown effect parameter");
     if (value.index() != parameters[index].index()) throw FormatError("Incorrect effect parameter type");
     // A channel can explicitly force a spatial event to 2D. Keep this
     // override when a snapshot or automation refreshes the authored blend.
-    if (index == 17 && applyBlendOverride && pannerBlend) value = *pannerBlend;
+    if (index == 17 && applyOverrides && pannerBlend) value = *pannerBlend;
+    // Keep automated Event MaximumDistance when a snapshot or bus update
+    // refreshes the panner's authored parameters while overrideRange is false.
+    if (index == 13 && applyOverrides && eventMaximumDistance
+        && std::holds_alternative<Audio::Panner>(unit) && parameters.size() == 24) {
+        const auto* overrideRange = std::get_if<bool>(&parameters[23]);
+        if (overrideRange && !*overrideRange) value = *eventMaximumDistance;
+    }
     if (value == parameters[index]) return;
     const auto& updated = parameters;
     auto configure = [&](auto& processor) {
