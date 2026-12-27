@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Project/Library.hpp"
-#include <type_traits>
 #include <limits>
+#include <type_traits>
+#include <utility>
 namespace OpenFmod::Studio {
 namespace {
 bool sameSample(const Sound::Sample& a, const Sound::Sample& b) {
@@ -91,6 +92,45 @@ void Library::Unload(const Bank::Guid& id) {
     staged.revision = revision + 1;
     for (const auto& [key, project] : projects) if (key != id) staged.add(project);
     *this = std::move(staged);
+}
+void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
+    const auto current = GetProject(id);
+    const auto candidate = prepared.GetProject(id);
+    if (this == &prepared) return;
+    if (revision == std::numeric_limits<std::uint64_t>::max()
+        || prepared.revision == std::numeric_limits<std::uint64_t>::max()) {
+        throw FormatError("Library revision overflow");
+    }
+    if (candidate->Version != current->Version || candidate->EncodedObjects != current->EncodedObjects
+        || candidate->Sources.Waves.size() != current->Sources.Waves.size()) {
+        throw FormatError("Event definitions changed; restart required");
+    }
+    const auto isSoleOwner = [](const Library& lib, const Bank::Guid& ownerId, const Bank::Guid& wave) {
+        const ResourceKey key{typeid(Sound::Sample), wave};
+        const auto found = lib.objects.find(key);
+        if (found == lib.objects.end() || found->second.Owner->Id != ownerId || lib.shadowed.count(key)) return false;
+        for (const auto& [projectId, project] : lib.projects) {
+            if (projectId != ownerId && project->Sources.Waves.count(wave)) return false;
+        }
+        return true;
+    };
+    for (const auto& [wave, info] : candidate->Sources.Waves) {
+        const auto existing = current->Sources.Waves.find(wave);
+        if (existing == current->Sources.Waves.end() || existing->second.Mode != info.Mode) {
+            throw FormatError("Event definitions changed; restart required");
+        }
+        if (!isSoleOwner(*this, id, wave) || !isSoleOwner(prepared, id, wave)) {
+            throw FormatError("Cannot replace a shared sample");
+        }
+    }
+    for (const auto& [wave, info] : candidate->Sources.Waves) {
+        static_cast<void>(info);
+        const ResourceKey key{typeid(Sound::Sample), wave};
+        std::swap(objects.at(key), prepared.objects.at(key));
+    }
+    std::swap(projects.at(id), prepared.projects.at(id));
+    ++revision;
+    ++prepared.revision;
 }
 std::shared_ptr<const Project> Library::GetProject(const Bank::Guid& id) const {
     const auto found = projects.find(id);

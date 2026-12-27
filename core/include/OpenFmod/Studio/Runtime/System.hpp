@@ -6,6 +6,7 @@
 #include "OpenFmod/Studio/Project/IPcmCache.hpp"
 namespace OpenFmod::Studio {
 class EventInstance;
+class Library;
 class RuntimeContext;
 struct EventCreationProfile {
     std::uint64_t RoutingMicroseconds{};
@@ -31,6 +32,7 @@ public:
     void SetPcmCache(std::shared_ptr<IPcmCache> cache);
     void PrepareBank(const Bank::Guid& bank, bool decodeCompressed = false);
     void UnloadBank(const Bank::Guid& bank);
+    void ExchangeSamples(Library& prepared, const Bank::Guid& bank);
     std::vector<Bank::Guid> GetEvents() const;
     std::vector<Bank::Guid> GetEvents(const Bank::Guid& bank) const;
     Bank::Guid FindParameter(const std::string& name) const;

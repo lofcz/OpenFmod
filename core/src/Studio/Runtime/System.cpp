@@ -32,6 +32,10 @@ void System::UnloadBank(const Bank::Guid& bank) {
     context->Buses.Refresh();
     context->Sources.PruneDecoded();
 }
+void System::ExchangeSamples(Library& prepared, const Bank::Guid& bank) {
+    context->Resources.ExchangeSamples(prepared, bank);
+    context->Sources.PruneDecoded();
+}
 std::vector<Bank::Guid> System::GetEvents() const {
     std::vector<Bank::Guid> result;
     for (const auto& event : context->Resources.GetAll<PropertyModel<Event>>()) if (event->Definition.Flags & 1) result.push_back(event->Definition.Id);

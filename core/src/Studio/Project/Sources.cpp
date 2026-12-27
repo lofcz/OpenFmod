@@ -68,6 +68,7 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     }
     throw FormatError("Invalid sound loading mode");
 }
+void SourceLibrary::Invalidate(const Bank::Guid& wave) { decoded.erase(wave); }
 void SourceLibrary::PruneDecoded() {
     for (auto entry = decoded.begin(); entry != decoded.end();) {
         if (!library.Contains<Sound::Sample>(entry->first)

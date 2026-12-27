@@ -12,6 +12,7 @@ public:
     Bank::Guid Load(std::string bytes);
     Bank::Guid Load(Project project);
     void Unload(const Bank::Guid& id);
+    void ExchangeSamples(Library& prepared, const Bank::Guid& id);
     std::shared_ptr<const Project> GetProject(const Bank::Guid& id) const;
     Bank::Guid FindId(const std::string& path) const;
     std::string GetPath(const Bank::Guid& id) const;

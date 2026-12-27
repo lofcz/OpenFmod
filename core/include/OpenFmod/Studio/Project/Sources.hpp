@@ -12,6 +12,7 @@ public:
     void SetPcmCache(std::shared_ptr<IPcmCache> cache);
     void Prepare(const Bank::Guid& wave, bool decodeCompressed = false);
     std::unique_ptr<Audio::IAudioSource> Create(const Bank::Guid& wave);
+    void Invalidate(const Bank::Guid& wave);
     void PruneDecoded();
 private:
     struct Decoded {
