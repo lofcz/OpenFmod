@@ -1,6 +1,7 @@
 #include "OpenFmod/Audio/Signal/Precision.hpp"
 #include "OpenFmod/Audio/Dynamics/Compressor.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Audio {
@@ -15,6 +16,15 @@ void Compressor::Configure(CompressorSettings value) {
         || !std::isfinite(value.ReleaseMilliseconds) || value.ReleaseMilliseconds < 10 || value.ReleaseMilliseconds > 5000
         || !std::isfinite(value.MakeupDecibels) || value.MakeupDecibels < -30 || value.MakeupDecibels > 30) {
         throw FormatError("Invalid compressor settings");
+    }
+    if (settings.Linked != value.Linked) {
+        if (value.Linked) {
+            first.fill(*std::max_element(first.begin(), first.end()));
+            second.fill(*std::max_element(second.begin(), second.end()));
+        } else {
+            first.fill(first[0]);
+            second.fill(second[0]);
+        }
     }
     settings = value;
     threshold = std::pow(10.0f, value.ThresholdDecibels * 0.1f);

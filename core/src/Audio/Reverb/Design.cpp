@@ -68,9 +68,11 @@ void Reverb::configure() {
     const auto tangent = std::tan(settings.LowShelfFrequency * 3.1415927410125732f / rate);
     const auto scaled = tangent / std::exp(settings.LowShelfDecibels * 0.057564627379179f);
     const auto inverse = 1 / ((scaled + 1.414213538f) * scaled + 1);
-    shelf.Configure({((tangent + 1.414213538f) * tangent + 1) * inverse,
+    parameters.lowShelf = {((tangent + 1.414213538f) * tangent + 1) * inverse,
         2 * (tangent * tangent - 1) * inverse, ((tangent - 1.414213538f) * tangent + 1) * inverse,
-        2 * (scaled * scaled - 1) * inverse, ((scaled - 1.414213538f) * scaled + 1) * inverse}, 0);
+        2 * (scaled * scaled - 1) * inverse, ((scaled - 1.414213538f) * scaled + 1) * inverse};
+    parameters.lowShelfEnabled = settings.LowShelfDecibels != 0;
+    shelf.Configure(parameters.lowShelf, 0);
     const auto wet = settings.WetDecibels <= -80 ? 0 : std::pow(10.0f, settings.WetDecibels * 0.05f);
     const auto mix = settings.LateMixPercent * 0.01f;
     const auto mixGain = std::sqrt(2 / (mix * mix + (1 - mix) * (1 - mix))) * wet * 0.35355338f;

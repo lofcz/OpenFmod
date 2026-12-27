@@ -106,6 +106,47 @@ void CheckFilters() {
         for (std::size_t i = 0; i < 6000; ++i) split.Process(b.data() + i * 2, 1);
         if (a != b) throw std::runtime_error("Multiband coefficient ramp depends on block boundaries");
     }
+    // Switching filter type or re-enabling/increasing stages must reset DF2 state so low-frequency
+    // state buildup does not discharge as a massive transient.
+    for (const auto nextType : {FilterType::Peaking, FilterType::HighPass12}) {
+        MultibandEq switched(48000);
+        switched.Configure(0, EqualizerBand{FilterType::LowPass12, 20.0f, 0.70710678f, 0.0f});
+        std::vector<float> warmup(48000 * 2, 1.0f);
+        switched.Process(warmup.data(), 48000);
+        switched.Configure(0, EqualizerBand{nextType, 1000.0f, 0.70710678f, 0.0f}, 64);
+        std::vector<float> silence(512 * 2, 0.0f);
+        switched.Process(silence.data(), 512);
+        for (const float sample : silence) {
+            if (sample != 0.0f) throw std::runtime_error("Multiband equalizer leaked DF2 state across filter type change");
+        }
+    }
+    {
+        MultibandEq switched(48000);
+        switched.Configure(0, EqualizerBand{FilterType::LowPass12, 20.0f, 0.70710678f, 0.0f});
+        std::vector<float> warmup(48000 * 2, 1.0f);
+        switched.Process(warmup.data(), 48000);
+        switched.Configure(0, EqualizerBand{FilterType::Peaking, 1000.0f, 0.70710678f, 3.0f});
+        std::vector<float> active(512 * 2, 1.0f);
+        switched.Process(active.data(), 512);
+        for (const float sample : active) {
+            if (!std::isfinite(sample) || std::abs(sample) > 4.0f) {
+                throw std::runtime_error("Multiband equalizer produced a DF2 spike after switching filter type");
+            }
+        }
+    }
+    {
+        MultibandEq staged(48000);
+        staged.Configure(0, EqualizerBand{FilterType::LowPass48, 20.0f, 0.70710678f, 0.0f});
+        std::vector<float> warmup(48000 * 2, 1.0f);
+        staged.Process(warmup.data(), 48000);
+        staged.Configure(0, EqualizerBand{FilterType::Disabled, 20.0f, 0.70710678f, 0.0f});
+        staged.Configure(0, EqualizerBand{FilterType::LowPass48, 1000.0f, 0.70710678f, 0.0f});
+        std::vector<float> silence(512 * 2, 0.0f);
+        staged.Process(silence.data(), 512);
+        for (const float sample : silence) {
+            if (sample != 0.0f) throw std::runtime_error("Multiband equalizer retained DF2 state after disable and re-enable");
+        }
+    }
     ThreeBandEq isolated(48000);
     auto stereo = signal();
     for (std::size_t i = 1; i < stereo.size(); i += 2) stereo[i] = 0;

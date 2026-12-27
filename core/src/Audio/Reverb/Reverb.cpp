@@ -36,8 +36,11 @@ Reverb::Reverb(std::uint32_t rate, ReverbSettings settings)
 }
 void Reverb::Configure(ReverbSettings value) {
     value.Validate();
+    const bool wasShelfEnabled = settings.LowShelfDecibels != 0;
+    const bool isShelfEnabled = value.LowShelfDecibels != 0;
     settings = value;
     configure();
+    if (wasShelfEnabled != isShelfEnabled) shelf.Reset();
 }
 void Reverb::Reset() {
     predelay.Reset();
@@ -56,7 +59,7 @@ float Reverb::filterInput(float input, float fraction) {
         state = FlushSubnormal(input * lowpass + (1 - lowpass) * state);
         input = state;
     }
-    if (settings.LowShelfDecibels != 0) input = shelf.Process({input, input})[0];
+    if (parameters.lowShelfEnabled) input = shelf.Process({input, input})[0];
     return input;
 }
 std::array<float, 8> Reverb::reverberate(float input, float fraction, std::size_t channels) {

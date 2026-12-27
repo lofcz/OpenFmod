@@ -10,9 +10,16 @@ void MultibandEq::Configure(std::size_t index, EqualizerBand settings, std::uint
     if (index >= bands.size()) throw FormatError("Invalid equalizer band index");
     const auto coefficients = DesignEqualizerFilter(sampleRate, settings);
     auto& band = bands[index];
-    if (band.Settings.Type != settings.Type) rampFrames = 0;
+    const auto oldStages = band.Stages;
+    const auto newStages = FilterStages(settings.Type);
+    if (band.Settings.Type != settings.Type) {
+        rampFrames = 0;
+        for (auto& filter : band.Filters) filter.Reset();
+    } else if (newStages > oldStages) {
+        for (std::size_t stage = oldStages; stage < newStages; ++stage) band.Filters[stage].Reset();
+    }
     band.Settings = settings;
-    band.Stages = FilterStages(settings.Type);
+    band.Stages = newStages;
     for (std::size_t stage = 0; stage < band.Stages; ++stage) band.Filters[stage].Configure(coefficients, rampFrames);
 }
 void MultibandEq::Process(float* stereo, std::size_t frames) { Process(stereo, frames, 2); }

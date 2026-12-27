@@ -66,4 +66,63 @@ void CheckDynamics() {
     whole.Process(a.data(), 24000);
     for (std::size_t i = 0; i < 24000; ++i) split.Process(b.data() + 2 * i, 1);
     if (a != b) throw std::runtime_error("Compression depends on block boundaries");
+
+    // Toggling Linked from true to false mid-stream must seed unlinked channel envelopes
+    // from the active linked envelope rather than leaving channels 1..N at zero.
+    {
+        CompressorSettings toggleSettings;
+        toggleSettings.ThresholdDecibels = -20;
+        toggleSettings.Ratio = 4;
+        toggleSettings.AttackMilliseconds = 50;
+        toggleSettings.ReleaseMilliseconds = 200;
+        toggleSettings.Linked = true;
+        Compressor toggle(48000, toggleSettings);
+        std::vector<float> warmup(48000 * 2, 1.0f);
+        toggle.Process(warmup.data(), 48000);
+        const float linkedLevel = warmup.back();
+
+        toggleSettings.Linked = false;
+        toggle.Configure(toggleSettings);
+        std::array<float, 2> unlinkedFrame{1.0f, 1.0f};
+        toggle.Process(unlinkedFrame.data(), 1);
+        if (std::abs(unlinkedFrame[0] - unlinkedFrame[1]) > 1e-6f) {
+            throw std::runtime_error("Compressor unlinking left channel envelopes mismatched");
+        }
+        if (std::abs(unlinkedFrame[1] - linkedLevel) > 0.05f) {
+            throw std::runtime_error("Compressor unlinking caused an envelope jump on channel 1");
+        }
+
+        // Toggling back to linked must not inflate the envelope across unused channels.
+        toggleSettings.Linked = true;
+        toggle.Configure(toggleSettings);
+        std::array<float, 2> relinkedFrame{1.0f, 1.0f};
+        toggle.Process(relinkedFrame.data(), 1);
+        if (std::abs(relinkedFrame[0] - linkedLevel) > 0.05f) {
+            throw std::runtime_error("Compressor relinking inflated or dropped the envelope");
+        }
+    }
+
+    // Toggling Linked from false to true mid-stream must seed the linked envelope
+    // from active non-zero channels rather than dropping to channel 0's silence.
+    {
+        CompressorSettings toggleSettings;
+        toggleSettings.ThresholdDecibels = -20;
+        toggleSettings.Ratio = 4;
+        toggleSettings.AttackMilliseconds = 50;
+        toggleSettings.ReleaseMilliseconds = 200;
+        toggleSettings.Linked = false;
+        Compressor toggle(48000, toggleSettings);
+        std::vector<float> warmup(48000 * 2, 0.0f);
+        for (std::size_t frame = 0; frame < 48000; ++frame) warmup[frame * 2 + 1] = 1.0f;
+        toggle.Process(warmup.data(), 48000);
+        const float rightLevel = warmup.back();
+
+        toggleSettings.Linked = true;
+        toggle.Configure(toggleSettings);
+        std::array<float, 2> linkedFrame{0.0f, 1.0f};
+        toggle.Process(linkedFrame.data(), 1);
+        if (std::abs(linkedFrame[1] - rightLevel) > 1e-4f) {
+            throw std::runtime_error("Compressor linking discarded active non-zero channel envelope");
+        }
+    }
 }

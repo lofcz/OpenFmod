@@ -41,9 +41,11 @@ private:
         float earlyGain{};
         float lateGain{};
         float dryGain{};
+        BiquadCoefficients lowShelf{};
+        bool lowShelfEnabled{};
         bool operator==(const Parameters& other) const {
-            return std::tie(inputDelays, earlyDelays, diffuserDelays, feedbackDelays, outputDelays, feedbackGains, damping, lowpass, diffusion, normalization, earlyGain, lateGain, dryGain)
-                == std::tie(other.inputDelays, other.earlyDelays, other.diffuserDelays, other.feedbackDelays, other.outputDelays, other.feedbackGains, other.damping, other.lowpass, other.diffusion, other.normalization, other.earlyGain, other.lateGain, other.dryGain);
+            return std::tie(inputDelays, earlyDelays, diffuserDelays, feedbackDelays, outputDelays, feedbackGains, damping, lowpass, diffusion, normalization, earlyGain, lateGain, dryGain, lowShelf, lowShelfEnabled)
+                == std::tie(other.inputDelays, other.earlyDelays, other.diffuserDelays, other.feedbackDelays, other.outputDelays, other.feedbackGains, other.damping, other.lowpass, other.diffusion, other.normalization, other.earlyGain, other.lateGain, other.dryGain, other.lowShelf, other.lowShelfEnabled);
         }
     } parameters, previous;
     // Something may still sound behind the predelay.
