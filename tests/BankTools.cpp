@@ -287,6 +287,13 @@ void checkFsb5Writers() {
         assertNear(d1[i], static_cast<float>(s1.Samples[i]) / 32768.0f, 1e-6f, "WriteFsb5Pcm16[1]");
     }
 
+    // Normalized 16-bit input must come back bit for bit.
+    OpenFmod::Sound::SampleInput s16;
+    for (int value = -32768; value <= 32767; ++value) s16.Samples.push_back(static_cast<float>(value) / 32768.0f);
+    if (OpenFmod::Sound::DecodeSample(OpenFmod::Sound::ReadBank(OpenFmod::Sound::WriteFsb5Pcm16({s16})), 0) != s16.Samples) {
+        throw std::runtime_error("WriteFsb5Pcm16 changed 16-bit sample values");
+    }
+
     // PCMFLOAT round-trip
     OpenFmod::Sound::SampleInput sf;
     sf.Name = "float_tone";

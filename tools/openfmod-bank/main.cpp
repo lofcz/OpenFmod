@@ -363,7 +363,7 @@ std::string encodeWavPcm16(const std::vector<float>& samples, std::uint32_t rate
     appendU32Le(out, layout.DataBytes);
     for (float v : samples) {
         const float clamped = std::clamp(std::isfinite(v) ? v : 0.0f, -1.0f, 1.0f);
-        const long rounded = std::lround(static_cast<double>(clamped) * 32767.0);
+        const long rounded = std::lround(static_cast<double>(clamped) * 32768.0);
         const auto s16 = static_cast<std::int16_t>(std::clamp<long>(rounded, -32768L, 32767L));
         std::uint16_t u16 = 0;
         std::memcpy(&u16, &s16, sizeof(u16));

@@ -235,7 +235,8 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
 std::int16_t floatToPcm16(float value) {
     if (!std::isfinite(value)) throw FormatError("Nonfinite PCM sample input");
     const float clamped = std::clamp(value, -1.0f, 1.0f);
-    const long rounded = std::lround(static_cast<double>(clamped) * 32767.0);
+    // The inverse of the decoder's scale, so that 16-bit input survives unchanged.
+    const long rounded = std::lround(static_cast<double>(clamped) * 32768.0);
     return static_cast<std::int16_t>(std::clamp<long>(rounded, -32768L, 32767L));
 }
 }
