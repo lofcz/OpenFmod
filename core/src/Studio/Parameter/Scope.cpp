@@ -107,6 +107,7 @@ void ParameterScope::Begin() {
     beginning = true;
     for (auto& item : entries) {
         if (!item.second.Owned) continue;
+        item.second.State->SetHeld(false);
         const auto target = item.second.State->GetTarget();
         if (item.second.State->IsReadOnly()) item.second.State->SetAutomaticValue(target, true);
         else item.second.State->SetValue(target, true);
@@ -114,9 +115,12 @@ void ParameterScope::Begin() {
 }
 void ParameterScope::Advance(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid parameter elapsed time");
+    const bool lock = seconds > 0 && beginning && !global;
     if (seconds > 0) beginning = false;
     for (auto& item : entries) {
-        if (item.second.Owned) item.second.State->Advance(seconds);
+        if (!item.second.Owned) continue;
+        if (lock) item.second.State->SetHeld(true);
+        item.second.State->Advance(seconds);
     }
 }
 }

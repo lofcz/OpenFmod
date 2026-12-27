@@ -178,6 +178,190 @@ void CheckParameter() {
     OpenFmod::Studio::ParameterState stepped(owned, 0);
     stepped.SetValue(4.9f, true);
     if (stepped.GetValue() != 4) throw std::runtime_error("Discrete parameter did not round down");
+    // Discrete parameter with nonzero ascending seek speed and zero descending seek speed
+    // must clear fractional ascending remainder immediately when targeting the current value.
+    {
+        auto discreteDescSnap = std::make_shared<OpenFmod::Studio::Parameter>(model);
+        discreteDescSnap->Flags = 4 | 8;
+        discreteDescSnap->SeekSpeed = 1;
+        discreteDescSnap->DescendingSeekSpeed = 0;
+        OpenFmod::Studio::ParameterState descState(discreteDescSnap, 0);
+        descState.SetValue(2);
+        descState.Advance(0.5);
+        if (descState.GetValue() != 0) throw std::runtime_error("Discrete parameter stepped early");
+        descState.SetValue(0);
+        descState.SetValue(2);
+        descState.Advance(0.5);
+        if (descState.GetValue() != 0) throw std::runtime_error("Discrete descending zero seek speed kept stale remainder");
+        descState.Advance(0.5);
+        if (descState.GetValue() != 1) throw std::runtime_error("Discrete parameter failed to advance after remainder reset");
+        const auto beforeSnap = OpenFmod::Studio::ParameterState::Revision();
+        descState.SetValue(0);
+        if (descState.GetValue() != 0 || OpenFmod::Studio::ParameterState::Revision() == beforeSnap) {
+            throw std::runtime_error("Discrete zero descending seek speed did not snap");
+        }
+    }
+    // Parameter velocity (AuxiliaryValue) integrates continuously for user parameters.
+    {
+        auto rising = std::make_shared<OpenFmod::Studio::Parameter>(model);
+        rising->Flags = 0;
+        rising->Type = 0;
+        rising->Minimum = 0;
+        rising->Maximum = 5;
+        rising->Default = 0;
+        rising->AuxiliaryValue = 2;
+        rising->SeekSpeed = 0;
+        OpenFmod::Studio::ParameterState risingState(rising, 0);
+        const auto rev0 = OpenFmod::Studio::ParameterState::Revision();
+        risingState.Advance(0.5);
+        if (risingState.GetTarget() != 1 || risingState.GetValue() != 1
+            || OpenFmod::Studio::ParameterState::Revision() == rev0) {
+            throw std::runtime_error("Positive parameter velocity did not advance");
+        }
+        risingState.SetValue(0.5f);
+        risingState.Advance(0.5);
+        if (risingState.GetValue() != 1.5f) throw std::runtime_error("SetValue did not reset velocity position");
+        risingState.Advance(10);
+        if (risingState.GetTarget() != 5 || risingState.GetValue() != 5) {
+            throw std::runtime_error("Positive parameter velocity did not clamp to maximum");
+        }
+        const auto revClamped = OpenFmod::Studio::ParameterState::Revision();
+        risingState.Advance(1);
+        if (OpenFmod::Studio::ParameterState::Revision() != revClamped) {
+            throw std::runtime_error("Clamped velocity parameter bumped revision");
+        }
+
+        auto decaying = std::make_shared<OpenFmod::Studio::Parameter>(*rising);
+        decaying->Maximum = 1;
+        decaying->AuxiliaryValue = -2;
+        OpenFmod::Studio::ParameterState decayingState(decaying, 0);
+        decayingState.SetValue(1);
+        decayingState.Advance(0.25);
+        if (decayingState.GetValue() != 0.5f) throw std::runtime_error("Negative parameter velocity did not decay");
+        decayingState.Advance(1);
+        if (decayingState.GetValue() != 0) throw std::runtime_error("Negative parameter velocity did not clamp to minimum");
+
+        auto slewedVelocity = std::make_shared<OpenFmod::Studio::Parameter>(*rising);
+        slewedVelocity->Maximum = 10;
+        slewedVelocity->AuxiliaryValue = 2;
+        slewedVelocity->SeekSpeed = 1;
+        OpenFmod::Studio::ParameterState slewedState(slewedVelocity, 0);
+        slewedState.Advance(1);
+        if (slewedState.GetTarget() != 2 || slewedState.GetValue() != 1) {
+            throw std::runtime_error("Parameter velocity did not interact correctly with seek speed");
+        }
+
+        auto discreteVelocity = std::make_shared<OpenFmod::Studio::Parameter>(*rising);
+        discreteVelocity->Flags = 8;
+        discreteVelocity->AuxiliaryValue = 1;
+        discreteVelocity->SeekSpeed = 0;
+        OpenFmod::Studio::ParameterState discreteVelState(discreteVelocity, 0);
+        discreteVelState.Advance(0.5);
+        if (discreteVelState.GetValue() != 0) throw std::runtime_error("Discrete velocity stepped before integer boundary");
+        discreteVelState.Advance(0.5);
+        if (discreteVelState.GetValue() != 1) throw std::runtime_error("Discrete velocity lost fractional progress");
+
+        auto automatic = std::make_shared<OpenFmod::Studio::Parameter>(*rising);
+        automatic->Flags = 16;
+        automatic->Type = 1;
+        automatic->AuxiliaryValue = 5;
+        OpenFmod::Studio::ParameterState automaticState(automatic, 0);
+        automaticState.Advance(1);
+        if (automaticState.GetValue() != 0) throw std::runtime_error("Automatic parameter applied velocity");
+    }
+    // HoldValueDuringPlayback (Flags & 2) locks local parameters once playback advances,
+    // while pre-start and start-update writes still apply and restarts pick up new values.
+    {
+        OpenFmod::Studio::Project holdProject;
+        holdProject.Id = {20};
+        auto heldParam = model;
+        heldParam.Id = {21};
+        heldParam.Name = "Surface";
+        heldParam.Minimum = 0;
+        heldParam.Maximum = 10;
+        heldParam.Default = 1;
+        heldParam.AuxiliaryValue = 2;
+        heldParam.SeekSpeed = 0;
+        heldParam.Flags = 2;
+        holdProject.Parameters.emplace(heldParam.Id, heldParam);
+        auto globalHeld = heldParam;
+        globalHeld.Id = {22};
+        globalHeld.Name = "GlobalSurface";
+        globalHeld.AuxiliaryValue = 0;
+        globalHeld.Flags = 1 | 2;
+        holdProject.Parameters.emplace(globalHeld.Id, globalHeld);
+        OpenFmod::Studio::ParameterLayout heldLayout;
+        heldLayout.Id = {23};
+        heldLayout.ParameterId = heldParam.Id;
+        holdProject.ParameterLayouts.emplace(heldLayout.Id, heldLayout);
+        const OpenFmod::Bank::Guid holdEventId{24};
+        auto& holdEvent = holdProject.Events[holdEventId];
+        holdEvent.Definition.Id = holdEventId;
+        holdEvent.Definition.MaximumInstances = 4;
+        holdEvent.Definition.Flags = 3;
+        holdEvent.Definition.ParameterLayouts = {heldLayout.Id};
+
+        OpenFmod::Studio::Library holdLibrary;
+        holdLibrary.Load(holdProject);
+        OpenFmod::Studio::ParameterScope holdGlobals(holdLibrary);
+        OpenFmod::Studio::ParameterScope holdScope(holdLibrary, holdEvent.Definition, holdGlobals);
+        holdScope.SetValue(heldParam.Id, 3);
+        if (holdScope.GetValue(heldParam.Id) != 3) throw std::runtime_error("Pre-start held parameter did not apply");
+        holdScope.Begin();
+        holdScope.Advance(0);
+        holdScope.SetValue(heldParam.Id, 4);
+        if (holdScope.GetValue(heldParam.Id) != 4) throw std::runtime_error("Start-update held parameter did not apply");
+        holdScope.Advance(0.5);
+        if (holdScope.GetValue(heldParam.Id) != 4) throw std::runtime_error("Held parameter drifted by velocity during playback");
+        const auto revHeld = OpenFmod::Studio::ParameterState::Revision();
+        holdScope.SetValue(heldParam.Id, 9);
+        holdScope.SetValue(heldParam.Id, 8, true);
+        if (holdScope.GetValue(heldParam.Id) != 4 || OpenFmod::Studio::ParameterState::Revision() != revHeld) {
+            throw std::runtime_error("Held parameter changed during playback");
+        }
+        holdScope.Advance(1);
+        if (holdScope.GetValue(heldParam.Id) != 4) throw std::runtime_error("Held parameter moved during playback advance");
+        holdScope.SetValue(heldParam.Id, 6);
+        holdScope.Begin();
+        if (holdScope.GetValue(heldParam.Id) != 6) throw std::runtime_error("Restarted held parameter did not adopt new value");
+        holdScope.SetValue(heldParam.Id, 7);
+        if (holdScope.GetValue(heldParam.Id) != 7) throw std::runtime_error("Restart start-update held parameter did not apply");
+        holdScope.Advance(0.5);
+        holdScope.SetValue(heldParam.Id, 2);
+        if (holdScope.GetValue(heldParam.Id) != 7) throw std::runtime_error("Held parameter failed to relock after restart");
+
+        // Global parameters are not held during playback.
+        holdGlobals.Advance(1);
+        holdGlobals.SetValue(globalHeld.Id, 5);
+        if (holdGlobals.GetValue(globalHeld.Id) != 5) throw std::runtime_error("Global parameter was erroneously held");
+
+        // End-to-end EventInstance verification across render and restart.
+        OpenFmod::Studio::System holdSystem(1024);
+        holdSystem.LoadBank(holdProject);
+        auto instance = holdSystem.CreateInstance(holdEventId);
+        instance->SetParameter(heldParam.Id, 3);
+        instance->Start();
+        if (instance->GetDetails().Parameters.GetValue(heldParam.Id) != 3) {
+            throw std::runtime_error("EventInstance held parameter did not capture pre-start value");
+        }
+        std::array<float, 128> silence{};
+        holdSystem.Render(silence.data(), 64);
+        instance->SetParameter(heldParam.Id, 9);
+        if (instance->GetDetails().Parameters.GetValue(heldParam.Id) != 3) {
+            throw std::runtime_error("EventInstance held parameter changed mid-playback");
+        }
+        holdSystem.Render(silence.data(), 64);
+        if (instance->GetDetails().Parameters.GetValue(heldParam.Id) != 3) {
+            throw std::runtime_error("EventInstance held parameter changed after render");
+        }
+        instance->Stop(true);
+        instance->SetParameter(heldParam.Id, 5);
+        instance->Start();
+        if (instance->GetDetails().Parameters.GetValue(heldParam.Id) != 5) {
+            throw std::runtime_error("EventInstance held parameter did not update on restart");
+        }
+        instance->Stop(true);
+    }
     try { OpenFmod::Studio::ReadParameter(bytes, chunk, 143); }
     catch (const OpenFmod::FormatError&) { return; }
     throw std::runtime_error("Parameter version mismatch accepted");

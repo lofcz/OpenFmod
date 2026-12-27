@@ -14,6 +14,7 @@ public:
     float GetValue() const;
     void SetValue(float value, bool immediate = false);
     void SetAutomaticValue(float value, bool immediate = false);
+    void SetHeld(bool value);
     void Advance(double seconds);
     // Another number whenever any parameter of any system took another value.
     static std::uint64_t Revision();
@@ -23,6 +24,8 @@ private:
     std::shared_ptr<const Parameter> model;
     SlewState slew;
     float target{};
+    double velocityPosition{};
+    bool held{};
 };
 }
 #endif
