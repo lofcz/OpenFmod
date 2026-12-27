@@ -52,6 +52,7 @@ void ParameterState::assign(float value, bool immediate) {
 void ParameterState::Advance(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid parameter elapsed time");
     if (held) return;
+    float destination = target;
     if (seconds > 0 && model->AuxiliaryValue != 0 && model->Type == 0 && !IsReadOnly()) {
         const double minValue = (model->Flags & 8)
             ? std::floor(static_cast<double>(model->Minimum))
@@ -62,16 +63,12 @@ void ParameterState::Advance(double seconds) {
         velocityPosition = std::clamp(
             velocityPosition + static_cast<double>(model->AuxiliaryValue) * seconds,
             minValue, maxValue);
-        if (model->Flags & 8) {
-            double integer = 0;
-            std::modf(velocityPosition - static_cast<double>(target), &integer);
-            target = static_cast<float>(static_cast<double>(target) + integer);
-        } else {
-            target = static_cast<float>(velocityPosition);
-        }
+        destination = (model->Flags & 8)
+            ? static_cast<float>(static_cast<double>(target) + std::trunc(velocityPosition - static_cast<double>(target)))
+            : static_cast<float>(velocityPosition);
     }
     const auto before = slew.GetValue();
-    if (slew.Process(target, seconds) != before) Touch();
+    if (slew.Process(destination, seconds) != before) Touch();
 }
 std::uint64_t ParameterState::Revision() { return revision.load(std::memory_order_relaxed); }
 void ParameterState::Touch() { revision.fetch_add(1, std::memory_order_relaxed); }

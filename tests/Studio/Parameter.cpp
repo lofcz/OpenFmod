@@ -214,15 +214,17 @@ void CheckParameter() {
         OpenFmod::Studio::ParameterState risingState(rising, 0);
         const auto rev0 = OpenFmod::Studio::ParameterState::Revision();
         risingState.Advance(0.5);
-        if (risingState.GetTarget() != 1 || risingState.GetValue() != 1
+        if (risingState.GetTarget() != 0 || risingState.GetValue() != 1
             || OpenFmod::Studio::ParameterState::Revision() == rev0) {
             throw std::runtime_error("Positive parameter velocity did not advance");
         }
         risingState.SetValue(0.5f);
         risingState.Advance(0.5);
-        if (risingState.GetValue() != 1.5f) throw std::runtime_error("SetValue did not reset velocity position");
+        if (risingState.GetTarget() != 0.5f || risingState.GetValue() != 1.5f) {
+            throw std::runtime_error("SetValue did not reset velocity position");
+        }
         risingState.Advance(10);
-        if (risingState.GetTarget() != 5 || risingState.GetValue() != 5) {
+        if (risingState.GetTarget() != 0.5f || risingState.GetValue() != 5) {
             throw std::runtime_error("Positive parameter velocity did not clamp to maximum");
         }
         const auto revClamped = OpenFmod::Studio::ParameterState::Revision();
@@ -247,7 +249,7 @@ void CheckParameter() {
         slewedVelocity->SeekSpeed = 1;
         OpenFmod::Studio::ParameterState slewedState(slewedVelocity, 0);
         slewedState.Advance(1);
-        if (slewedState.GetTarget() != 2 || slewedState.GetValue() != 1) {
+        if (slewedState.GetTarget() != 0 || slewedState.GetValue() != 1) {
             throw std::runtime_error("Parameter velocity did not interact correctly with seek speed");
         }
 
