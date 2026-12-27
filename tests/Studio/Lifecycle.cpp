@@ -108,10 +108,31 @@ void checkStopDropsSeek() {
     render(direct, 500);
     require(!event->IsPlaying(), "A seek kept a stopping event from ending");
 }
+void checkStopInGap() {
+    auto project = makeProject(true);
+    const Bank::Guid second{40};
+    project.Instruments[second] = tone(second, "second");
+    auto& timeline = project.Timelines[timelineId].Definition;
+    timeline.Triggered.push_back({toneInstrument, 0, 480});
+    timeline.Triggered.push_back({second, 50 * 48, 480});
+    timeline.Markers.push_back({{41}, 48000, "end", 0});
+    System system(1000);
+    system.SetMixBlock(200); // A stop without a fade takes 136 frames.
+    system.LoadBank(std::move(project));
+    system.SetProgrammerSoundFactory(constant(10));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    require(render(system, 30) > 0, "The first clip did not sound");
+    event->Stop(false);
+    require(render(system, 10) == 0 && event->GetState() == PlaybackState::Stopping, "A stop in a silent gap did not wait for the mix block");
+    require(render(system, 40) > 0, "A clip before the end of the mix block was lost");
+    render(system, 90);
+    require(!event->IsPlaying(), "The event outlived its mix block");
+}
 }
 void CheckLifecycle() {
     std::string failures;
-    for (const auto run : {checkStopDropsSeek}) {
+    for (const auto run : {checkStopDropsSeek, checkStopInGap}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }

@@ -200,7 +200,8 @@ void EventState::Update() {
         Stop(true);
         return;
     }
-    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
+    // A clip may still begin before the cut; nothing does after the end.
+    if (State == PlaybackState::Stopping && (!cutTick || Position >= duration) && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
         State = PlaybackState::Stopped;
         Virtual = false;
         parentVirtual = false;
