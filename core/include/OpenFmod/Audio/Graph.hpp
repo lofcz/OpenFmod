@@ -20,6 +20,7 @@ public:
     void RemoveDependencies(const std::set<std::pair<std::uint64_t, std::uint64_t>>& edges);
     Mixer& GetMixer(std::uint64_t bus);
     void SetPaused(std::uint64_t bus, bool paused);
+    void SetSilent(std::uint64_t bus, bool silent);
     void SetGain(std::uint64_t bus, float gain);
     void SetPitch(std::uint64_t bus, float pitch);
     // A non-destructive branch in the pre/post-fader chain. The owner
@@ -33,6 +34,7 @@ public:
     // How long sends are under way; not less than one rendered block for a send
     // to a child of its own bus. FMOD's take one mix block.
     void SetSendDelay(std::size_t frames);
+    std::size_t GetSendDelay() const;
     void AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send);
     void AddProcessor(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioProcessor> processor);
     void AddTransform(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<IAudioTransform> processor);

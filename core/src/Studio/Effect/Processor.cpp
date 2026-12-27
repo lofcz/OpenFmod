@@ -3,6 +3,25 @@
 #include <algorithm>
 #include <limits>
 namespace OpenFmod::Studio {
+namespace {
+float computePannerGain(const Audio::PannerSettings& settings) {
+    if (settings.Mode != 2) return 1.f;
+    auto listeners = settings.Listeners;
+    std::stable_sort(listeners.begin(), listeners.end(),
+        [](const auto& first, const auto& second) { return first.Distance < second.Distance; });
+    float weight = 0;
+    float attenuation = 0;
+    for (const auto& listener : listeners) {
+        const auto gain = Audio::DistanceAttenuation(settings.Attenuation, listener.Distance,
+            settings.MinimumDistance, settings.MaximumDistance);
+        const auto contribution = listeners.size() == 1 ? 1.f : listener.Weight;
+        const auto used = std::min(1.f - weight, contribution);
+        attenuation += gain * used;
+        weight += used;
+    }
+    return 1.f - settings.SpatialBlend * (1.f - attenuation);
+}
+}
 EffectProcessor::Unit EffectProcessor::create(const Effect& effect, std::uint32_t sampleRate) {
     switch (effect.Type) {
         case 18: return Audio::Compressor(sampleRate, CompressorConfiguration(effect.Parameters));
@@ -20,18 +39,22 @@ EffectProcessor::Unit EffectProcessor::create(const Effect& effect, std::uint32_
 EffectProcessor::EffectProcessor(const Effect& effect, std::uint32_t sampleRate)
     : parameters(effect.Parameters), unit(create(effect, sampleRate)), bypassed(effect.LegacyBypass) {
     if (effect.Type == 18) sidechainEnabled = CompressorSidechainEnabled(parameters);
+    else if (effect.Type == 27) pannerGain = computePannerGain(PannerConfiguration(parameters));
 }
 void EffectProcessor::SetPannerBlend(float value) {
     if (!std::holds_alternative<Audio::Panner>(unit)) throw FormatError("Effect is not a panner");
+    setParameter(17, value, 0, false);
     pannerBlend = value;
-    SetParameter(17, value);
 }
 void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames) {
+    setParameter(index, std::move(value), rampFrames, true);
+}
+void EffectProcessor::setParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames, bool applyBlendOverride) {
     if (index >= parameters.size()) throw FormatError("Unknown effect parameter");
     if (value.index() != parameters[index].index()) throw FormatError("Incorrect effect parameter type");
     // A channel can explicitly force a spatial event to 2D. Keep this
     // override when a snapshot or automation refreshes the authored blend.
-    if (index == 17 && pannerBlend) value = *pannerBlend;
+    if (index == 17 && applyBlendOverride && pannerBlend) value = *pannerBlend;
     if (value == parameters[index]) return;
     const auto& updated = parameters;
     auto configure = [&](auto& processor) {
@@ -41,9 +64,7 @@ void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std
         else if constexpr (std::is_same_v<TProcessor, Audio::Panner>) {
             const auto settings = PannerConfiguration(updated);
             processor.Configure(settings, rampFrames);
-            const auto attenuation = Audio::DistanceAttenuation(settings.Attenuation, settings.Listeners[0].Distance,
-                settings.MinimumDistance, settings.MaximumDistance);
-            pannerGain = settings.Mode == 2 ? 1.f - settings.SpatialBlend * (1.f - attenuation) : 1.f;
+            pannerGain = computePannerGain(settings);
         }
         else if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq>) processor.Configure(ThreeBandConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, StandardEffect>) processor.Configure(updated, rampFrames);

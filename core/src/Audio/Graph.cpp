@@ -1,4 +1,5 @@
 #include "OpenFmod/Audio/Graph.hpp"
+#include "OpenFmod/Audio/Dynamics/SignalTap.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,7 @@ struct Graph::Bus {
     // before it takes a copy or remembers what passed.
     bool unheard() const {
         for (const auto* bus = this; bus; bus = bus->parentBus) {
+            if (bus->silenced) return true;
             const auto passes = [](const std::vector<Processor>& chain) {
                 for (const auto& item : chain) {
                     if (const auto send = std::get_if<std::shared_ptr<Send>>(&item)) { if ((*send)->Gain) return false; }
@@ -47,6 +49,8 @@ struct Graph::Bus {
     float gain{1};
     bool hasSignal{};
     bool paused{};
+    bool silenced{};
+    bool processed{};
     float pitch{1};
     float effectivePitch{1};
     float pendingPitch{1};
@@ -60,6 +64,7 @@ Graph::Graph(std::uint32_t sampleRate, Mixer::Access access) : sampleRate(sample
 }
 Graph::~Graph() = default;
 void Graph::SetPaused(std::uint64_t id, bool paused) { requireBus(id).paused = paused; }
+void Graph::SetSilent(std::uint64_t id, bool silent) { requireBus(id).silenced = silent; }
 Graph::Bus& Graph::requireBus(std::uint64_t id) {
     const auto found = buses.find(id);
     if (found == buses.end()) throw FormatError("Unknown audio bus");
@@ -171,6 +176,7 @@ void Graph::SetGain(std::uint64_t bus, float gain) {
     requireBus(bus).gain = gain;
 }
 void Graph::SetSendDelay(std::size_t frames) { sendDelay = frames; }
+std::size_t Graph::GetSendDelay() const { return sendDelay; }
 void Graph::AddSend(std::uint64_t bus, ProcessingStage stage, std::shared_ptr<Send> send) {
     if (!send || (stage != ProcessingStage::BeforeFader && stage != ProcessingStage::AfterFader))
         throw FormatError("Invalid audio bus send");
@@ -235,22 +241,42 @@ void Graph::Render(float* stereo, std::size_t frames) {
     }
     for (auto& entry : buses) {
         auto& node = *entry.second;
+        node.processed = false;
         if (node.paused) { node.hasSignal = false; continue; }
         node.buffer.resize(frames * SpeakerChannels(node.layout));
         node.hasSignal = node.mixer.render(node.buffer.data(), frames, node.unheard(), false, RenderError);
         if (!node.arriving.empty()) {
-            if (!node.hasSignal) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
+            if (!node.hasSignal && !node.silenced) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
             const auto used = std::min(node.buffer.size(), node.arriving.size());
-            for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.arriving[sample];
+            if (!node.silenced) {
+                for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.arriving[sample];
+                node.hasSignal = true;
+            }
             node.arriving.erase(node.arriving.begin(), node.arriving.begin() + used);
-            node.hasSignal = true;
         }
-        // All sends of this block mix into the same frame range.
-        node.arrivalStart = (std::max(sendDelay, frames) - frames) * SpeakerChannels(node.layout);
+        // All sends of this block mix into the same frame range without
+        // overlapping samples still queued from earlier blocks.
+        node.arrivalStart = std::max(node.arriving.size(),
+            (std::max(sendDelay, frames) - frames) * SpeakerChannels(node.layout));
     }
+    const auto silenceTaps = [frames](const std::vector<Bus::Processor>& chain) {
+        for (const auto& processor : chain) {
+            if (const auto stereoProcessor = std::get_if<std::shared_ptr<IAudioProcessor>>(&processor)) {
+                if (auto* tap = dynamic_cast<SignalTap*>(stereoProcessor->get())) tap->Silence(frames);
+            } else if (const auto transform = std::get_if<std::shared_ptr<IAudioTransform>>(&processor)) {
+                if (auto* tap = dynamic_cast<SignalTap*>(transform->get())) tap->Silence(frames);
+            }
+        }
+    };
     for (auto* bus : order) {
         auto& node = *bus;
-        if (node.paused) continue;
+        node.processed = true;
+        if (node.paused || node.silenced) {
+            silenceTaps(node.before);
+            silenceTaps(node.after);
+            node.hasSignal = false;
+            continue;
+        }
         if (!node.hasSignal && node.before.empty() && node.after.empty()) continue;
         if (!node.hasSignal) {
             std::fill(node.buffer.begin(), node.buffer.end(), 0.0f);
@@ -263,14 +289,14 @@ void Graph::Render(float* stereo, std::size_t frames) {
                     auto& send = **route;
                     if (!send.Gain) continue;
                     auto& destination = requireBus(send.Destination);
-                    if (destination.paused) continue;
+                    if (destination.paused || destination.silenced) continue;
                     if (!send.Matrix || send.InputLayout != layout) {
                         send.Matrix.emplace(layout, destination.layout);
                         send.InputLayout = layout;
                     }
-                    // A return routed back to the sending bus forms a feedback
-                    // loop. Its input is deferred in any case.
-                    if (sendDelay || destination.parentBus == &node) {
+                    // A return routed back to an already-processed bus forms a
+                    // feedback loop. Its input is deferred in any case.
+                    if (sendDelay || destination.processed) {
                         const auto offset = destination.arrivalStart;
                         const auto end = offset + frames * SpeakerChannels(destination.layout);
                         if (destination.arriving.size() < end) destination.arriving.resize(end);
@@ -310,7 +336,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
         }
         if (node.parentBus) {
             auto& parent = *node.parentBus;
-            if (parent.paused) continue;
+            if (parent.paused || parent.silenced) continue;
             if (!parent.hasSignal) {
                 std::fill(parent.buffer.begin(), parent.buffer.end(), 0.0f);
                 parent.hasSignal = true;

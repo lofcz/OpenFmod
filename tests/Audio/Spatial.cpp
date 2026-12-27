@@ -185,4 +185,46 @@ void CheckSpatial() {
     const auto monoGain = MonoPannerMatrix(settings);
     if (std::abs(monoFirst.back() - monoGain[1] * 0.25f) > 0.000001f) throw std::runtime_error("Mono panning did not reach the target direction");
 
+    // Tiny non-zero extents whose half-width rounds away in float32 or
+    // underflows when squared must fall back to point-source projection.
+    for (const float direction : {0.0f, 90.0f, -135.0f, 179.9f}) {
+        const auto exact = panner.Project(direction, 0.0f);
+        for (const float tiny : {1e-6f, 1e-7f, 1e-25f}) {
+            const auto gains = panner.Project(direction, tiny);
+            float power = 0;
+            for (std::size_t index = 0; index < gains.size(); ++index) {
+                power += gains[index] * gains[index];
+                if (std::abs(gains[index] - exact[index]) > 1e-5f) {
+                    throw std::runtime_error("Tiny planar extent diverged from point projection");
+                }
+            }
+            if (std::abs(power - 1.0f) > 1e-6f) throw std::runtime_error("Tiny planar extent lost unit power");
+        }
+    }
+
+    // Multi-listener stereo projection must normalize each input channel
+    // independently so adding a silent or identical listener does not drop -3 dB.
+    for (const auto layout : {SpeakerMode::Mono, SpeakerMode::Stereo, SpeakerMode::Surround51}) {
+        PannerSettings singleListener;
+        singleListener.Mode = 2;
+        singleListener.Layout = layout;
+        singleListener.SpatialBlend = 1.0f;
+        singleListener.Listeners = {{1.0f, 30.0f, 0.0f, 0.0f, 0.0f}};
+        const auto baseline = PannerMatrix(singleListener);
+
+        auto withSilent = singleListener;
+        withSilent.Listeners.push_back({1.0f, -60.0f, 0.0f, 100.0f, 100.0f});
+        const auto activePlusSilent = PannerMatrix(withSilent);
+
+        auto doubled = singleListener;
+        doubled.Listeners = {{0.5f, 30.0f, 0.0f, 0.0f, 0.0f}, {0.5f, 30.0f, 0.0f, 0.0f, 0.0f}};
+        const auto twoEqual = PannerMatrix(doubled);
+
+        for (std::size_t index = 0; index < 4; ++index) {
+            if (std::abs(activePlusSilent[index] - baseline[index]) > 1e-5f
+                || std::abs(twoEqual[index] - baseline[index]) > 1e-5f) {
+                throw std::runtime_error("Multi-listener stereo panner changed level");
+            }
+        }
+    }
 }

@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Effect/Processor.hpp"
 #include "../Data/Writer.hpp"
 #include <stdexcept>
+#include <vector>
 void CheckEffect() {
     using namespace TestData;
     OpenFmod::Studio::Effect compressor;
@@ -75,6 +76,28 @@ void CheckEffect() {
         || std::get<std::int32_t>(effect.Parameters[1]) != -2 || !std::get<bool>(effect.Parameters[2])
         || std::get<std::string>(effect.Parameters[3]) != "abc" || !effect.ParameterFlag) {
         throw std::runtime_error("Incorrect effect parameter decoding");
+    }
+    // SimpleHigh at cutoff <= 0 Hz (or rounding to keep == 1) must act as a
+    // stable pass-through rather than an unbounded pole-zero integrator.
+    for (const float cutoff : {0.0f, -10.0f, 1e-6f}) {
+        OpenFmod::Studio::Effect high;
+        high.Type = 26;
+        high.Parameters = {cutoff};
+        OpenFmod::Studio::EffectProcessor highPass(high, 48000);
+        std::vector<float> dc(2 * 4096, 1.0f);
+        highPass.Process(dc.data(), 4096);
+        for (const float sample : dc) {
+            if (sample != 1.0f) throw std::runtime_error("SimpleHigh at zero cutoff did not pass signal unchanged");
+        }
+    }
+    {
+        OpenFmod::Studio::Effect high;
+        high.Type = 26;
+        high.Parameters = {1000.0f};
+        OpenFmod::Studio::EffectProcessor highPass(high, 48000);
+        std::vector<float> dc(2 * 4096, 1.0f);
+        highPass.Process(dc.data(), 4096);
+        if (dc.back() >= 0.01f) throw std::runtime_error("SimpleHigh with positive cutoff did not attenuate DC");
     }
     bytes.back() = 2;
     try { OpenFmod::Studio::ReadEffect(bytes, chunk); }

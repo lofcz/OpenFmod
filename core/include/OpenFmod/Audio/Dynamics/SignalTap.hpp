@@ -13,6 +13,7 @@ struct SignalMeter {
 class SignalTap final : public IAudioProcessor, public IAudioTransform {
 public:
     void SetGain(float value);
+    void Silence(std::size_t frames);
     SignalMeter GetMeter() const;
     void Process(float* stereo, std::size_t frames) override;
     SpeakerMode GetOutputLayout(SpeakerMode input) const override;

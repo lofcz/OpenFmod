@@ -99,12 +99,18 @@ void BusGraph::connect() {
         }
     } while (nodes.size() != previous);
     std::set<std::pair<std::uint64_t, std::uint64_t>> added;
+    // Delayed sends write to the destination's future arrival queue and have no
+    // same-block execution ordering dependency.
+    const bool immediateSends = graph.GetSendDelay() == 0;
     for (const auto& [identity, node] : nodes) {
-        for (const auto& [id, send] : node.Sends) {
-            const auto& destination = nodes.at(key(send.Model->ReturnBus, identity.first));
-            if (destination.ParentAudioId == node.AudioId) continue;
-            const auto edge = std::make_pair(node.AudioId, send.Branch->Destination);
-            if (!connections.count(edge)) added.insert(edge);
+        if (immediateSends) {
+            for (const auto& [id, send] : node.Sends) {
+                const auto& destination = nodes.at(key(send.Model->ReturnBus, identity.first));
+                if (destination.ParentAudioId == node.AudioId) continue;
+                const auto edge = std::make_pair(node.AudioId, send.Branch->Destination);
+                if (!connections.count(edge)) added.insert(edge);
+                static_cast<void>(id);
+            }
         }
         for (const auto& [id, processor] : node.Effects) {
             const auto sources = controls.find(id);

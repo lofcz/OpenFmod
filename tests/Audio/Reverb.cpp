@@ -59,4 +59,31 @@ void CheckReverb() {
     for (const auto value : first) {
         if (value != 0.25f) throw std::runtime_error("Muted reverb changed dry audio");
     }
+
+    // Low sample rates must clamp high-cut and HF-reference frequencies below
+    // Nyquist rather than aliasing cos(2*pi*f/rate) back toward DC.
+    for (const std::uint32_t lowRate : {8000u, 16000u, 20000u}) {
+        ReverbSettings wide;
+        wide.DryDecibels = -80;
+        wide.HighCutFrequency = 20000;
+        wide.HighFrequencyReference = static_cast<float>(lowRate);
+        ReverbSettings narrow = wide;
+        narrow.HighCutFrequency = 500;
+        Reverb bright(lowRate, wide), dark(lowRate, narrow);
+        std::vector<float> prime(512, -0.0f);
+        bright.Process(prime.data(), 256);
+        std::fill(prime.begin(), prime.end(), -0.0f);
+        dark.Process(prime.data(), 256);
+        std::vector<float> a(4096, 0.0f), b(4096, 0.0f);
+        a[0] = a[1] = b[0] = b[1] = 1.0f;
+        bright.Process(a.data(), 2048);
+        dark.Process(b.data(), 2048);
+        double brightEnergy = 0, darkEnergy = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (!std::isfinite(a[i]) || !std::isfinite(b[i])) throw std::runtime_error("Nonfinite low-rate reverb output");
+            brightEnergy += a[i] * a[i];
+            darkEnergy += b[i] * b[i];
+        }
+        if (!(brightEnergy > darkEnergy)) throw std::runtime_error("Low-rate reverb high-cut aliased below Nyquist");
+    }
 }

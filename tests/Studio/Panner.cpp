@@ -1,11 +1,15 @@
 #include "OpenFmod/Studio/Effect/Processor.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <future>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace OpenFmod;
 namespace {
@@ -30,6 +34,20 @@ static std::string attributes(float distance, float padding = 0) {
     data[0] = 1;
     std::memcpy(data.data() + 4, &distance, sizeof(distance));
     std::memcpy(data.data() + 52, &padding, sizeof(padding));
+    return data;
+}
+
+static std::string multiAttributes(const std::vector<std::pair<float, float>>& listeners) {
+    // Active listeners (distance, weight) in FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI.
+    std::string data(468, '\0');
+    const std::uint32_t count = static_cast<std::uint32_t>(listeners.size());
+    std::memcpy(data.data(), &count, sizeof(count));
+    for (std::size_t i = 0; i < listeners.size(); ++i) {
+        const float distance = listeners[i].first;
+        const float weight = listeners[i].second;
+        std::memcpy(data.data() + 4 + i * 48, &distance, sizeof(distance));
+        std::memcpy(data.data() + 388 + i * 4, &weight, sizeof(weight));
+    }
     return data;
 }
 
@@ -104,5 +122,45 @@ void CheckPannerUpdates() {
             control.ProcessMono(&mono, b.data(), 1);
             require(a == b);
         }
+    }
+
+    // Constructor must initialize pannerGain from the initial spatial parameters.
+    {
+        auto initialFar = effect;
+        initialFar.Parameters[10] = attributes(20.f);
+        Studio::EffectProcessor constructed(initialFar, 48000);
+        require(constructed.PannerGain() == 0.f);
+    }
+
+    // PannerGain must aggregate attenuation across all active listeners.
+    {
+        Studio::EffectProcessor multi(effect, 48000);
+        multi.SetParameter(10, multiAttributes({{20.f, 1.f}, {0.f, 1.f}}));
+        require(multi.PannerGain() == 1.f);
+        multi.SetParameter(10, multiAttributes({{0.f, 0.5f}, {20.f, 0.5f}}));
+        require(std::abs(multi.PannerGain() - 0.5f) < 1e-6f);
+    }
+
+    // SetPannerBlend must not commit invalid values, must allow updating an
+    // existing override, and must keep overriding subsequent SetParameter(17).
+    {
+        auto farEffect = effect;
+        farEffect.Parameters[10] = attributes(20.f);
+        Studio::EffectProcessor blended(farEffect, 48000);
+        require(blended.PannerGain() == 0.f);
+        reject([&] { blended.SetPannerBlend(2.f); });
+        // Failed SetPannerBlend must not poison later SetParameter(17) calls.
+        blended.SetParameter(17, 0.25f);
+        require(std::abs(blended.PannerGain() - 0.75f) < 1e-6f);
+        blended.SetPannerBlend(0.f);
+        require(blended.PannerGain() == 1.f);
+        blended.SetParameter(17, 1.f);
+        require(blended.PannerGain() == 1.f);
+        blended.SetPannerBlend(0.5f);
+        require(std::abs(blended.PannerGain() - 0.5f) < 1e-6f);
+        reject([&] { blended.SetPannerBlend(-0.5f); });
+        require(std::abs(blended.PannerGain() - 0.5f) < 1e-6f);
+        blended.SetParameter(17, 1.f);
+        require(std::abs(blended.PannerGain() - 0.5f) < 1e-6f);
     }
 }

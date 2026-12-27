@@ -9,6 +9,12 @@ void SignalTap::SetGain(float value) {
     if (!std::isfinite(value) || value < 0) throw FormatError("Invalid sidechain gain");
     gain = value;
 }
+void SignalTap::Silence(std::size_t frames) {
+    if (frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid sidechain buffer");
+    meter = {};
+    samples.assign(frames * 2, 0);
+    initialized = true;
+}
 void SignalTap::Process(float* stereo, std::size_t frames) {
     if ((frames && !stereo) || frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid sidechain buffer");
     measure(stereo, frames, 2);

@@ -47,7 +47,8 @@ void Reverb::configure() {
     float delay = std::clamp(density * density * (density * 0.0000009f) + 0.1f, 0.1f, 1.0f) * 0.061f;
     float outputDelay = rate * 0.0015f;
     float gainEnergy = 0;
-    const auto cosine = std::cos(settings.HighFrequencyReference * 6.2831854820251465f / rate);
+    const auto maxFrequency = rate * 0.49f;
+    const auto cosine = std::cos(std::min(settings.HighFrequencyReference, maxFrequency) * 6.2831854820251465f / rate);
     for (std::size_t index = 0; index < 8; ++index) {
         parameters.feedbackDelays[index] = static_cast<std::size_t>(delay * rate + 0.5f);
         parameters.outputDelays[index] = static_cast<std::size_t>(outputDelay + 0.5f);
@@ -62,7 +63,8 @@ void Reverb::configure() {
     const auto angle = settings.DiffusionPercent * 0.007853982038795948f;
     parameters.diffusion = std::tan(angle);
     parameters.normalization = std::pow(std::cos(angle), 3.0f);
-    parameters.lowpass = dampingCoefficient(0.8413951416f, std::cos(settings.HighCutFrequency * 6.2831854820251465f / rate));
+    parameters.lowpass = dampingCoefficient(0.8413951416f,
+        std::cos(std::min(settings.HighCutFrequency, maxFrequency) * 6.2831854820251465f / rate));
     const auto tangent = std::tan(settings.LowShelfFrequency * 3.1415927410125732f / rate);
     const auto scaled = tangent / std::exp(settings.LowShelfDecibels * 0.057564627379179f);
     const auto inverse = 1 / ((scaled + 1.414213538f) * scaled + 1);

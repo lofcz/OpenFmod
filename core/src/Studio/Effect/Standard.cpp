@@ -45,6 +45,10 @@ void StandardEffect::Configure(const std::vector<EffectParameter>& parameters, s
             read(1);
             // One resistor and one capacitor; measured with FMOD 2.1.5 at 200 Hz to 5 kHz.
             const auto keep = 1 / (1 + tau * std::max(values[0], 0.f) / rate);
+            if (values[0] <= 0.f || keep >= 1.f) {
+                filter.Configure({1, 0, 0, 0, 0}, rampFrames);
+                break;
+            }
             filter.Configure({keep, -keep, 0, -keep, 0}, rampFrames);
             break;
         }

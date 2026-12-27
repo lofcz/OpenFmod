@@ -86,13 +86,19 @@ std::array<float, 4> PannerMatrix(const PannerSettings& settings) {
             weight += used;
             add(spatial, speakers.ProjectStereo(listener.Direction, extent, listener.Rotation), contribution * gain);
         }
-        float gain = settings.SpatialBlend;
         if (listeners.size() > 1) {
-            float power = 0;
-            for (const auto value : spatial) power += value * value;
-            gain *= power > 0 ? attenuation / std::sqrt(power) : 0;
+            const float target = settings.Layout == SpeakerMode::Mono ? 0.70710677f : 1.0f;
+            for (std::size_t input = 0; input < 2; ++input) {
+                const auto begin = input * channels;
+                float power = 0;
+                for (std::size_t channel = 0; channel < channels; ++channel)
+                    power += spatial[begin + channel] * spatial[begin + channel];
+                const auto scale = power > 0 ? attenuation * target / std::sqrt(power) : 0;
+                for (std::size_t channel = 0; channel < channels; ++channel)
+                    spatial[begin + channel] *= scale;
+            }
         }
-        add(matrix, spatial, gain);
+        add(matrix, spatial, settings.SpatialBlend);
     }
     if (channels >= 6 && settings.LowFrequencyUpmix) {
         const auto low = settings.LowFrequencyDecibels <= -80 ? 0 : std::pow(10.0f, settings.LowFrequencyDecibels * 0.05f);

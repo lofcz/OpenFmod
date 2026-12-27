@@ -57,13 +57,14 @@ std::vector<float> PlanarPanner::Project(float directionDegrees, float extentDeg
     const auto direction = std::remainder(directionDegrees, 360.0f);
     const auto begin = direction - extentDegrees * 0.5f;
     const auto end = direction + extentDegrees * 0.5f;
+    const bool point = !(end > begin) || (end - begin) < 1e-15f;
     for (std::size_t index = 0; index < layout.Speakers.size(); ++index) {
         const auto next = (index + 1) % layout.Speakers.size();
         const auto first = layout.Speakers[index].Azimuth;
         const auto last = layout.Speakers[next].Azimuth + (next ? 0 : 360);
         for (int turn = -1; turn <= 1; ++turn) {
             const auto shift = turn * 360.0f;
-            if (extentDegrees == 0) {
+            if (point) {
                 if (direction >= first + shift && direction < last + shift) {
                     addPair(result, index, direction - shift, 1, normalized);
                     return result;
