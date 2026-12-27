@@ -1,7 +1,9 @@
 #include "OpenFmod/Studio/Project/Library.hpp"
 #include <limits>
+#include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 namespace OpenFmod::Studio {
 namespace {
 bool sameSample(const Sound::Sample& a, const Sound::Sample& b) {
@@ -17,6 +19,69 @@ bool sameSample(const Sound::Sample& a, const Sound::Sample& b) {
         if (a.SeekPoints[index].Frame != b.SeekPoints[index].Frame || a.SeekPoints[index].Offset != b.SeekPoints[index].Offset) return false;
     }
     return true;
+}
+bool sameCatalog(const std::vector<Bank::CatalogEntry>& a, const std::vector<Bank::CatalogEntry>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t index = 0; index < a.size(); ++index) {
+        if (a[index].Id != b[index].Id || a[index].Path != b[index].Path) return false;
+    }
+    return true;
+}
+template<class TValue>
+bool sameKeys(const std::map<Bank::Guid, TValue>& a, const std::map<Bank::Guid, TValue>& b) {
+    if (a.size() != b.size()) return false;
+    auto ia = a.begin();
+    auto ib = b.begin();
+    for (; ia != a.end(); ++ia, ++ib) {
+        if (ia->first != ib->first) return false;
+    }
+    return true;
+}
+bool sameResourceKeys(const Project& a, const Project& b) {
+    return sameKeys(a.Events, b.Events)
+        && sameKeys(a.Timelines, b.Timelines)
+        && sameKeys(a.Instruments, b.Instruments)
+        && sameKeys(a.Buses, b.Buses)
+        && sameKeys(a.Effects, b.Effects)
+        && sameKeys(a.Sends, b.Sends)
+        && sameKeys(a.Sidechains, b.Sidechains)
+        && sameKeys(a.Snapshots, b.Snapshots)
+        && sameKeys(a.VolumeControls, b.VolumeControls)
+        && sameKeys(a.Parameters, b.Parameters)
+        && sameKeys(a.ParameterLayouts, b.ParameterLayouts)
+        && sameKeys(a.Controllers, b.Controllers)
+        && sameKeys(a.Curves, b.Curves)
+        && sameKeys(a.Mappings, b.Mappings)
+        && sameKeys(a.Modulators, b.Modulators);
+}
+template<class TValue>
+const TValue* findIn(const std::map<Bank::Guid, TValue>& collection, const Bank::Guid& id) {
+    const auto found = collection.find(id);
+    return found == collection.end() ? nullptr : &found->second;
+}
+std::optional<Resource> lookupResource(const Project& project, const ResourceKey& key) {
+    const auto& type = key.first;
+    const auto& id = key.second;
+    if (type == typeid(PropertyModel<Event>)) { if (const auto* value = findIn(project.Events, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(TimelineResource)) { if (const auto* value = findIn(project.Timelines, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Instrument)) { if (const auto* value = findIn(project.Instruments, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Bus)) { if (const auto* value = findIn(project.Buses, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Effect)) { if (const auto* value = findIn(project.Effects, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Send)) { if (const auto* value = findIn(project.Sends, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Sidechain)) { if (const auto* value = findIn(project.Sidechains, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Snapshot)) { if (const auto* value = findIn(project.Snapshots, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(VolumeControl)) { if (const auto* value = findIn(project.VolumeControls, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Parameter)) { if (const auto* value = findIn(project.Parameters, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(ParameterLayout)) { if (const auto* value = findIn(project.ParameterLayouts, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Controller)) { if (const auto* value = findIn(project.Controllers, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Curve)) { if (const auto* value = findIn(project.Curves, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Mapping)) { if (const auto* value = findIn(project.Mappings, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(PropertyModel<Modulation>)) { if (const auto* value = findIn(project.Modulators, id)) return Resource{value}; return std::nullopt; }
+    if (type == typeid(Sound::Sample)) {
+        if (!project.Sources.Waves.count(id)) return std::nullopt;
+        return Resource{&project.Sources.Require(id)};
+    }
+    return std::nullopt;
 }
 }
 
@@ -75,6 +140,10 @@ void Library::add(const std::shared_ptr<const Project>& project) {
     }
 }
 std::uint64_t Library::GetRevision() const { return revision; }
+std::uint64_t Library::GetSampleRevision(const Bank::Guid& wave) const {
+    const auto found = sampleRevisions.find(wave);
+    return found == sampleRevisions.end() ? 0 : found->second;
+}
 Bank::Guid Library::Load(std::string bytes) { return Load(ReadProject(std::move(bytes))); }
 Bank::Guid Library::Load(Project parsed) {
     if (revision == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Library revision overflow");
@@ -91,17 +160,26 @@ void Library::Unload(const Bank::Guid& id) {
     Library staged;
     staged.revision = revision + 1;
     for (const auto& [key, project] : projects) if (key != id) staged.add(project);
+    for (const auto& [wave, sampleRevision] : sampleRevisions) {
+        if (staged.Contains<Sound::Sample>(wave)) staged.sampleRevisions.emplace(wave, sampleRevision);
+    }
     *this = std::move(staged);
 }
 void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
-    const auto current = GetProject(id);
-    const auto candidate = prepared.GetProject(id);
+    const auto currentIt = projects.find(id);
+    if (currentIt == projects.end()) throw FormatError("Unknown loaded project");
+    const auto candidateIt = prepared.projects.find(id);
+    if (candidateIt == prepared.projects.end()) throw FormatError("Unknown loaded project");
+    const auto current = currentIt->second;
+    const auto candidate = candidateIt->second;
     if (this == &prepared) return;
     if (revision == std::numeric_limits<std::uint64_t>::max()
         || prepared.revision == std::numeric_limits<std::uint64_t>::max()) {
         throw FormatError("Library revision overflow");
     }
     if (candidate->Version != current->Version || candidate->EncodedObjects != current->EncodedObjects
+        || !sameCatalog(candidate->Catalog, current->Catalog)
+        || !sameResourceKeys(*candidate, *current)
         || candidate->Sources.Waves.size() != current->Sources.Waves.size()) {
         throw FormatError("Event definitions changed; restart required");
     }
@@ -123,14 +201,36 @@ void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
             throw FormatError("Cannot replace a shared sample");
         }
     }
+    std::vector<std::pair<Entry*, Entry>> updates;
+    const auto collectRebinds = [&](std::map<ResourceKey, Entry>& entries,
+                                    const std::shared_ptr<const Project>& from,
+                                    const std::shared_ptr<const Project>& to) {
+        for (auto& [key, entry] : entries) {
+            if (entry.Owner != from) continue;
+            const auto resource = lookupResource(*to, key);
+            if (!resource) throw FormatError("Event definitions changed; restart required");
+            updates.emplace_back(&entry, Entry{*resource, to});
+        }
+    };
+    collectRebinds(objects, current, candidate);
+    collectRebinds(shadowed, current, candidate);
+    collectRebinds(prepared.objects, candidate, current);
+    collectRebinds(prepared.shadowed, candidate, current);
+    auto nextSampleRevisions = sampleRevisions;
+    auto nextPreparedSampleRevisions = prepared.sampleRevisions;
+    const auto nextRevision = revision + 1;
+    const auto nextPreparedRevision = prepared.revision + 1;
     for (const auto& [wave, info] : candidate->Sources.Waves) {
         static_cast<void>(info);
-        const ResourceKey key{typeid(Sound::Sample), wave};
-        std::swap(objects.at(key), prepared.objects.at(key));
+        nextSampleRevisions[wave] = nextRevision;
+        nextPreparedSampleRevisions[wave] = nextPreparedRevision;
     }
-    std::swap(projects.at(id), prepared.projects.at(id));
-    ++revision;
-    ++prepared.revision;
+    for (auto& [target, replacement] : updates) *target = std::move(replacement);
+    std::swap(currentIt->second, candidateIt->second);
+    sampleRevisions = std::move(nextSampleRevisions);
+    prepared.sampleRevisions = std::move(nextPreparedSampleRevisions);
+    revision = nextRevision;
+    prepared.revision = nextPreparedRevision;
 }
 std::shared_ptr<const Project> Library::GetProject(const Bank::Guid& id) const {
     const auto found = projects.find(id);

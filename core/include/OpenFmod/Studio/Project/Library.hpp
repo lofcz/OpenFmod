@@ -9,6 +9,7 @@ using Resource = std::variant<const PropertyModel<Event>*, const TimelineResourc
 class Library {
 public:
     std::uint64_t GetRevision() const;
+    std::uint64_t GetSampleRevision(const Bank::Guid& wave) const;
     Bank::Guid Load(std::string bytes);
     Bank::Guid Load(Project project);
     void Unload(const Bank::Guid& id);
@@ -56,6 +57,7 @@ private:
     std::map<ResourceKey, Entry> objects;
     std::map<ResourceKey, Entry> shadowed;
     std::map<std::string, Bank::Guid> paths;
+    std::map<Bank::Guid, std::uint64_t> sampleRevisions;
     std::uint64_t revision{};
 };
 }

@@ -9,15 +9,20 @@ void SourceLibrary::SetPcmCache(std::shared_ptr<IPcmCache> cache) {
     this->cache = std::move(cache);
 }
 std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::Guid& wave, std::shared_ptr<const Sound::Sample> sample) {
+    const auto sampleRevision = library.GetSampleRevision(wave);
+    const auto cachedRevisionIt = cacheRevisions.find(wave);
+    const std::uint64_t cachedRevision = cachedRevisionIt == cacheRevisions.end() ? 0 : cachedRevisionIt->second;
+    bool bypassCache = invalidated.count(wave) != 0 || sampleRevision != cachedRevision;
     auto found = decoded.find(wave);
     if (found != decoded.end() && found->second.Sample != sample) {
         decoded.erase(found);
         found = decoded.end();
+        bypassCache = true;
     }
     if (found == decoded.end()) {
         const Audio::Format format{sample->Rate, sample->Channels, sample->Frames};
         if (!format.Rate || !format.Channels || !format.Frames) throw FormatError("Invalid PCM source format");
-        auto data = cache ? cache->Read(wave, format) : nullptr;
+        auto data = (cache && !bypassCache) ? cache->Read(wave, format) : nullptr;
         if (!data) {
             auto fresh = std::make_shared<Audio::PcmData>();
             fresh->Layout = format;
@@ -30,6 +35,8 @@ std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::
             throw FormatError("PCM cache returned an incompatible sample");
         }
         found = decoded.emplace(wave, Decoded{std::move(sample), std::move(data)}).first;
+        invalidated.erase(wave);
+        cacheRevisions[wave] = sampleRevision;
     }
     return found->second.Pcm;
 }
@@ -68,11 +75,27 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     }
     throw FormatError("Invalid sound loading mode");
 }
-void SourceLibrary::Invalidate(const Bank::Guid& wave) { decoded.erase(wave); }
+void SourceLibrary::Invalidate(const Bank::Guid& wave) {
+    decoded.erase(wave);
+    invalidated.insert(wave);
+}
 void SourceLibrary::PruneDecoded() {
     for (auto entry = decoded.begin(); entry != decoded.end();) {
-        if (!library.Contains<Sound::Sample>(entry->first)
-            || library.Retain<Sound::Sample>(entry->first) != entry->second.Sample) entry = decoded.erase(entry);
+        if (!library.Contains<Sound::Sample>(entry->first)) {
+            entry = decoded.erase(entry);
+        } else if (library.Retain<Sound::Sample>(entry->first) != entry->second.Sample) {
+            invalidated.insert(entry->first);
+            entry = decoded.erase(entry);
+        } else {
+            ++entry;
+        }
+    }
+    for (auto entry = invalidated.begin(); entry != invalidated.end();) {
+        if (!library.Contains<Sound::Sample>(*entry)) entry = invalidated.erase(entry);
+        else ++entry;
+    }
+    for (auto entry = cacheRevisions.begin(); entry != cacheRevisions.end();) {
+        if (!library.Contains<Sound::Sample>(entry->first)) entry = cacheRevisions.erase(entry);
         else ++entry;
     }
 }

@@ -57,6 +57,35 @@ void CheckModulation() {
     Mapping mapping({}, {{-1, -30}, {0, 0}, {1, 30}});
     if (mapping.Transform(0.5f) != 15 || mapping.Inverse(-7.5f) != -0.25f) throw std::runtime_error("Incorrect property mapping");
     if (mapping.Transform(-2) != -30 || mapping.Inverse(50) != 1) throw std::runtime_error("Mapping exceeded boundary");
+    {
+        Mapping wide({}, {{-3e38f, -3e38f}, {3e38f, 3e38f}});
+        const float mid = wide.Transform(0.0f);
+        const float upper = wide.Transform(1.5e38f);
+        const float lowerInv = wide.Inverse(-1.5e38f);
+        if (!std::isfinite(mid) || std::abs(mid) > 1e30f
+            || !std::isfinite(upper) || std::abs(upper - 1.5e38f) > 1e32f
+            || !std::isfinite(lowerInv) || std::abs(lowerInv + 1.5e38f) > 1e32f) {
+            throw std::runtime_error("Wide-range property mapping overflowed float interpolation");
+        }
+        Mapping wideInput({}, {{-3e38f, -10.0f}, {3e38f, 10.0f}});
+        if (wideInput.Transform(0.0f) != 0.0f || std::abs(wideInput.Transform(1.5e38f) - 5.0f) > 1e-4f
+            || !std::isfinite(wideInput.Inverse(-5.0f)) || std::abs(wideInput.Inverse(-5.0f) + 1.5e38f) > 1e32f
+            || wideInput.GetOutputRange() != 20.0f) {
+            throw std::runtime_error("Wide-input property mapping interpolation mismatch");
+        }
+        bool inputRangeRejected = false;
+        try { static_cast<void>(wideInput.GetInputRange()); }
+        catch (const OpenFmod::FormatError&) { inputRangeRejected = true; }
+        if (!inputRangeRejected) throw std::runtime_error("Overflowing mapping input range was not rejected");
+        Mapping wideOutput({}, {{0.0f, -3e38f}, {1.0f, 3e38f}});
+        if (wideOutput.Transform(0.5f) != 0.0f || wideOutput.Inverse(0.0f) != 0.5f || wideOutput.GetInputRange() != 1.0f) {
+            throw std::runtime_error("Wide-output property mapping interpolation mismatch");
+        }
+        bool outputRangeRejected = false;
+        try { static_cast<void>(wideOutput.GetOutputRange()); }
+        catch (const OpenFmod::FormatError&) { outputRangeRejected = true; }
+        if (!outputRangeRejected) throw std::runtime_error("Overflowing mapping output range was not rejected");
+    }
     RandomState random(12, RandomRange::Symmetric);
     bool rejected = false;
     try { random.GetValue(); } catch (const OpenFmod::FormatError&) { rejected = true; }

@@ -13,30 +13,48 @@ Mapping::Mapping(Bank::Guid id, std::vector<MappingPoint> points) : id(id), poin
     }
 }
 const Bank::Guid& Mapping::GetId() const { return id; }
-float Mapping::GetOutputRange() const { return points.back().Output - points.front().Output; }
-float Mapping::GetInputRange() const { return points.back().Input - points.front().Input; }
+float Mapping::GetOutputRange() const {
+    const double range = static_cast<double>(points.back().Output) - static_cast<double>(points.front().Output);
+    const float result = static_cast<float>(range);
+    if (!std::isfinite(result)) throw FormatError("Nonfinite mapping output range");
+    return result;
+}
+float Mapping::GetInputRange() const {
+    const double range = static_cast<double>(points.back().Input) - static_cast<double>(points.front().Input);
+    const float result = static_cast<float>(range);
+    if (!std::isfinite(result)) throw FormatError("Nonfinite mapping input range");
+    return result;
+}
 float Mapping::Transform(float value) const { return evaluate(value, false); }
 float Mapping::Inverse(float value) const { return evaluate(value, true); }
 float Mapping::evaluate(float value, bool inverse) const {
     if (!std::isfinite(value)) throw FormatError("Nonfinite mapping input");
-    float previousInput = inverse ? points.front().Output : points.front().Input;
-    float previousOutput = inverse ? points.front().Input : points.front().Output;
-    if (value < previousInput) return previousOutput;
+    const double target = static_cast<double>(value);
+    double previousInput = static_cast<double>(inverse ? points.front().Output : points.front().Input);
+    double previousOutput = static_cast<double>(inverse ? points.front().Input : points.front().Output);
+    if (target < previousInput) return static_cast<float>(previousOutput);
     for (const auto& point : points) {
-        const auto input = inverse ? point.Output : point.Input;
-        const auto output = inverse ? point.Input : point.Output;
-        if (value < input) return previousOutput + (output - previousOutput) * ((value - previousInput) / (input - previousInput));
+        const double input = static_cast<double>(inverse ? point.Output : point.Input);
+        const double output = static_cast<double>(inverse ? point.Input : point.Output);
+        if (target < input) {
+            const double span = input - previousInput;
+            const double ratio = (target - previousInput) / span;
+            const double interpolated = previousOutput + (output - previousOutput) * ratio;
+            const float result = static_cast<float>(interpolated);
+            if (!std::isfinite(result)) throw FormatError("Nonfinite mapping output");
+            return result;
+        }
         previousInput = input;
         previousOutput = output;
     }
-    return previousOutput;
+    return static_cast<float>(previousOutput);
 }
 Mapping ReadMapping(std::string_view bytes) {
     Binary::Reader reader(bytes);
     const auto id = Bank::ReadGuid(reader);
     std::vector<MappingPoint> points;
-    for (const auto bytes : reader.Elements(8)) {
-        Binary::Reader entry(bytes);
+    for (const auto element : reader.Elements(8)) {
+        Binary::Reader entry(element);
         const auto input = entry.Float();
         const auto output = entry.Float();
         points.push_back({input, output});

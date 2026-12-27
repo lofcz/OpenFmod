@@ -1,10 +1,14 @@
 #include "OpenFmod/Studio/Project/Library.hpp"
 #include "OpenFmod/Studio/Project/Sources.hpp"
+#include "OpenFmod/Studio/Project/IPcmCache.hpp"
 #include "OpenFmod/Studio/Bus/Graph.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
 #include "OpenFmod/Studio/Runtime/Context.hpp"
+#include "OpenFmod/Sound/Vorbis/State.hpp"
+#include "OpenFmod/Binary/Checksum.hpp"
 #include "../Data/Writer.hpp"
 #include "../Data/Bank.hpp"
+#include <vorbis/vorbisenc.h>
 #include <stdexcept>
 #include <cmath>
 #include "OpenFmod/Audio/PcmSource.hpp"
@@ -204,6 +208,232 @@ void CheckProject() {
         runtime.GetContext().Sources.Invalidate(waveId);
         if (runtime.GetContext().Resources.Require<OpenFmod::Sound::Sample>(waveId).Peak != 0.8f) {
             throw std::runtime_error("System::ExchangeSamples did not swap runtime samples");
+        }
+
+        // Library::ExchangeSamples must release old Project::Storage (rebinding non-sample objects
+        // and shadowed entries) and reject Catalog mismatches.
+        {
+            const OpenFmod::Bank::Guid rebindBank{60}, legacyBank{61}, rebindWave{62}, legacyWave{63}, curveId{64};
+            auto makeFullProject = [&](unsigned char bankByte, unsigned char waveByte, float peak,
+                                       std::uint32_t version, std::string catalogPath,
+                                       std::weak_ptr<const void>* storageOut = nullptr) {
+                Project result{};
+                auto storage = std::make_shared<std::string>(64, static_cast<char>(bankByte));
+                if (storageOut) *storageOut = storage;
+                result.Storage = std::move(storage);
+                result.Id[0] = bankByte;
+                result.Version = version;
+                OpenFmod::Bank::Guid wave{};
+                wave[0] = waveByte;
+                OpenFmod::Sound::Sample sample{};
+                sample.Rate = 48000;
+                sample.Channels = 2;
+                sample.Frames = 64;
+                sample.Peak = peak;
+                OpenFmod::Sound::Bank bank{};
+                bank.Samples.push_back(std::move(sample));
+                result.Sources.Banks.push_back(std::move(bank));
+                result.Sources.Waves.emplace(wave, OpenFmod::Bank::Wave{0, 0, OpenFmod::Bank::LoadingMode::Compressed});
+                result.EncodedObjects.emplace(ResourceKey{typeid(OpenFmod::Sound::Sample), wave}, "wave");
+                result.Curves.emplace(curveId, Curve(curveId, {}, {{0, 3.0f, 0.0f, Interpolation::Exponential}}));
+                result.EncodedObjects.emplace(ResourceKey{typeid(Curve), curveId}, "curve");
+                if (!catalogPath.empty()) {
+                    result.Catalog.push_back(OpenFmod::Bank::CatalogEntry{curveId, std::move(catalogPath)});
+                }
+                return result;
+            };
+            std::weak_ptr<const void> oldStorage, oldLegacyStorage;
+            Library liveRebind;
+            liveRebind.Load(makeFullProject(60, 62, 0.25f, 142, "event:/test/rebind", &oldStorage));
+            liveRebind.Load(makeFullProject(61, 63, 0.35f, 134, "", &oldLegacyStorage));
+
+            // Catalog mismatch must be rejected without mutating either library.
+            {
+                Library mismatchCatalog;
+                mismatchCatalog.Load(makeFullProject(60, 62, 0.9f, 142, "event:/test/different"));
+                const auto beforeRev = liveRebind.GetRevision();
+                bool catalogRejected = false;
+                try { liveRebind.ExchangeSamples(mismatchCatalog, rebindBank); }
+                catch (const OpenFmod::FormatError&) { catalogRejected = true; }
+                if (!catalogRejected || liveRebind.GetRevision() != beforeRev
+                    || liveRebind.Require<OpenFmod::Sound::Sample>(rebindWave).Peak != 0.25f) {
+                    throw std::runtime_error("Library::ExchangeSamples accepted a mismatched catalog");
+                }
+            }
+
+            // Swapping the owning bank must rebind non-sample objects so old Storage expires.
+            {
+                Library preparedRebind;
+                preparedRebind.Load(makeFullProject(60, 62, 0.75f, 142, "event:/test/rebind"));
+                liveRebind.ExchangeSamples(preparedRebind, rebindBank);
+            }
+            if (!oldStorage.expired()) {
+                throw std::runtime_error("Library::ExchangeSamples pinned old Project::Storage via non-sample objects");
+            }
+            if (liveRebind.GetOwner<Curve>(curveId) != liveRebind.GetProject(rebindBank)
+                || liveRebind.Require<Curve>(curveId).Evaluate(0) != 3.0f
+                || liveRebind.Require<OpenFmod::Sound::Sample>(rebindWave).Peak != 0.75f) {
+                throw std::runtime_error("Library::ExchangeSamples did not rebind non-sample resources to new Project");
+            }
+
+            // Swapping a shadowed legacy bank must rebind shadowed entries so old legacy Storage expires.
+            {
+                Library preparedLegacy;
+                preparedLegacy.Load(makeFullProject(61, 63, 0.85f, 134, ""));
+                liveRebind.ExchangeSamples(preparedLegacy, legacyBank);
+            }
+            if (!oldLegacyStorage.expired()) {
+                throw std::runtime_error("Library::ExchangeSamples pinned old Project::Storage via shadowed entries");
+            }
+            if (liveRebind.Require<OpenFmod::Sound::Sample>(legacyWave).Peak != 0.85f) {
+                throw std::runtime_error("Library::ExchangeSamples did not swap shadowed legacy bank sample");
+            }
+        }
+
+        // SourceLibrary + IPcmCache must bypass stale cached PCM after ExchangeSamples and Invalidate.
+        {
+            struct MockPcmCache final : public IPcmCache {
+                std::map<OpenFmod::Bank::Guid, std::shared_ptr<const OpenFmod::Audio::PcmData>> Entries;
+                unsigned Reads = 0;
+                unsigned Writes = 0;
+                std::shared_ptr<const OpenFmod::Audio::PcmData> Read(
+                    const OpenFmod::Bank::Guid& wave, const OpenFmod::Audio::Format& format) override {
+                    ++Reads;
+                    const auto found = Entries.find(wave);
+                    if (found == Entries.end()) return nullptr;
+                    const auto& layout = found->second->Layout;
+                    if (layout.Rate != format.Rate || layout.Channels != format.Channels || layout.Frames != format.Frames) {
+                        return nullptr;
+                    }
+                    return found->second;
+                }
+                void Write(const OpenFmod::Bank::Guid& wave, const OpenFmod::Audio::PcmData& data) override {
+                    ++Writes;
+                    Entries[wave] = std::make_shared<OpenFmod::Audio::PcmData>(data);
+                }
+            };
+            const auto encodeSine = [](float sign, std::uint32_t frames) {
+                OpenFmod::Sound::Vorbis::State encoder;
+                if (vorbis_encode_init_vbr(&encoder.Info, 1, 48000, 0.4f)) {
+                    throw std::runtime_error("Cannot initialize Vorbis encoder for PCM cache test");
+                }
+                if (vorbis_analysis_init(&encoder.Dsp, &encoder.Info)
+                    || vorbis_block_init(&encoder.Dsp, &encoder.Block)) {
+                    throw std::runtime_error("Cannot initialize Vorbis analysis for PCM cache test");
+                }
+                ogg_packet identification{}, comment{}, setup{};
+                if (vorbis_analysis_headerout(&encoder.Dsp, &encoder.Comment, &identification, &comment, &setup)) {
+                    throw std::runtime_error("Cannot emit Vorbis headers for PCM cache test");
+                }
+                OpenFmod::Sound::Sample sample{};
+                sample.Rate = 48000;
+                sample.Channels = 1;
+                sample.Frames = frames;
+                sample.VorbisSetup = OpenFmod::Binary::Crc32(
+                    {reinterpret_cast<const char*>(setup.packet), static_cast<std::size_t>(setup.bytes)});
+                float** pcm = vorbis_analysis_buffer(&encoder.Dsp, static_cast<int>(frames));
+                if (!pcm) throw std::runtime_error("Cannot allocate Vorbis PCM buffer");
+                for (std::size_t frame = 0; frame < frames; ++frame) {
+                    pcm[0][frame] = sign * 0.25f * std::sin(static_cast<float>(frame) * 0.057595865f);
+                }
+                if (vorbis_analysis_wrote(&encoder.Dsp, static_cast<int>(frames))
+                    || vorbis_analysis_wrote(&encoder.Dsp, 0)) {
+                    throw std::runtime_error("Cannot finalize Vorbis PCM buffer");
+                }
+                auto bytes = std::make_shared<std::string>();
+                while (vorbis_analysis_blockout(&encoder.Dsp, &encoder.Block) == 1) {
+                    if (vorbis_analysis(&encoder.Block, nullptr) || vorbis_bitrate_addblock(&encoder.Block)) {
+                        throw std::runtime_error("Cannot encode Vorbis test block");
+                    }
+                    ogg_packet packet{};
+                    while (vorbis_bitrate_flushpacket(&encoder.Dsp, &packet)) {
+                        bytes->push_back(static_cast<char>(packet.bytes & 255));
+                        bytes->push_back(static_cast<char>((packet.bytes >> 8) & 255));
+                        bytes->append(reinterpret_cast<const char*>(packet.packet), static_cast<std::size_t>(packet.bytes));
+                    }
+                }
+                sample.Data = *bytes;
+                return std::pair<std::shared_ptr<const void>, OpenFmod::Sound::Sample>{std::move(bytes), std::move(sample)};
+            };
+            const auto checkSignalSign = [](OpenFmod::Audio::IAudioSource& source, float expectedSign, std::uint32_t frames) {
+                std::vector<float> output(frames);
+                if (source.Read(output.data(), frames) != frames) {
+                    throw std::runtime_error("Unexpected decoded PCM read length");
+                }
+                double error = 0.0;
+                for (std::size_t frame = 0; frame < frames; ++frame) {
+                    const double expected = expectedSign * 0.25 * std::sin(static_cast<double>(frame) * 0.057595865);
+                    const double diff = output[frame] - expected;
+                    error += diff * diff;
+                }
+                if (std::sqrt(error / frames) > 0.02) {
+                    throw std::runtime_error("Decoded PCM did not match expected swapped waveform");
+                }
+            };
+            constexpr std::uint32_t testFrames = 2048;
+            const OpenFmod::Bank::Guid cacheBank{70}, warmWave{71}, coldWave{72};
+            auto makeVorbisBank = [&](float warmSign, float coldSign) {
+                Project result{};
+                result.Id = cacheBank;
+                result.Version = 142;
+                auto warm = encodeSine(warmSign, testFrames);
+                auto cold = encodeSine(coldSign, testFrames);
+                auto storages = std::make_shared<std::pair<std::shared_ptr<const void>, std::shared_ptr<const void>>>(
+                    std::move(warm.first), std::move(cold.first));
+                result.Storage = std::move(storages);
+                OpenFmod::Sound::Bank bank{};
+                bank.Samples.push_back(std::move(warm.second));
+                bank.Samples.push_back(std::move(cold.second));
+                result.Sources.Banks.push_back(std::move(bank));
+                result.Sources.Waves.emplace(warmWave, OpenFmod::Bank::Wave{0, 0, OpenFmod::Bank::LoadingMode::Decoded});
+                result.Sources.Waves.emplace(coldWave, OpenFmod::Bank::Wave{0, 1, OpenFmod::Bank::LoadingMode::Decoded});
+                result.EncodedObjects.emplace(ResourceKey{typeid(OpenFmod::Sound::Sample), warmWave}, "warm");
+                result.EncodedObjects.emplace(ResourceKey{typeid(OpenFmod::Sound::Sample), coldWave}, "cold");
+                return result;
+            };
+            auto cache = std::make_shared<MockPcmCache>();
+            // Pre-populate coldWave in the external PCM cache with stale +1.0f sign data.
+            {
+                OpenFmod::Audio::PcmData stale{};
+                stale.Layout = {48000, 1, testFrames};
+                stale.Samples.resize(testFrames);
+                for (std::size_t frame = 0; frame < testFrames; ++frame) {
+                    stale.Samples[frame] = 0.25f * std::sin(static_cast<float>(frame) * 0.057595865f);
+                }
+                cache->Entries[coldWave] = std::make_shared<OpenFmod::Audio::PcmData>(std::move(stale));
+            }
+            System cachedRuntime(48000);
+            cachedRuntime.SetPcmCache(cache);
+            cachedRuntime.LoadBank(makeVorbisBank(1.0f, 1.0f));
+            // Warm up warmWave (cache miss -> decodes +1.0f -> writes cache).
+            auto warmBefore = cachedRuntime.GetContext().Sources.Create(warmWave);
+            checkSignalSign(*warmBefore, 1.0f, testFrames);
+            if (cache->Writes != 1) throw std::runtime_error("Initial decode did not populate PCM cache");
+
+            // Exchange samples with identical {Rate, Channels, Frames} but inverted waveform (-1.0f).
+            Library swapped;
+            swapped.Load(makeVorbisBank(-1.0f, -1.0f));
+            cachedRuntime.ExchangeSamples(swapped, cacheBank);
+
+            // Both the previously decoded warmWave and the never-decoded coldWave must bypass stale cache.
+            const auto readsBeforeSwapPlay = cache->Reads;
+            auto warmAfter = cachedRuntime.GetContext().Sources.Create(warmWave);
+            checkSignalSign(*warmAfter, -1.0f, testFrames);
+            auto coldAfter = cachedRuntime.GetContext().Sources.Create(coldWave);
+            checkSignalSign(*coldAfter, -1.0f, testFrames);
+            if (cache->Reads != readsBeforeSwapPlay || cache->Writes != 3) {
+                throw std::runtime_error("SourceLibrary did not bypass stale PCM cache and overwrite after ExchangeSamples");
+            }
+
+            // Direct SourceLibrary::Invalidate must also bypass cache->Read and overwrite cache->Write.
+            const auto readsBeforeInvalidate = cache->Reads;
+            const auto writesBeforeInvalidate = cache->Writes;
+            cachedRuntime.GetContext().Sources.Invalidate(warmWave);
+            auto warmRevalidated = cachedRuntime.GetContext().Sources.Create(warmWave);
+            checkSignalSign(*warmRevalidated, -1.0f, testFrames);
+            if (cache->Reads != readsBeforeInvalidate || cache->Writes != writesBeforeInvalidate + 1) {
+                throw std::runtime_error("SourceLibrary::Invalidate did not bypass stale PCM cache");
+            }
         }
     }
 
