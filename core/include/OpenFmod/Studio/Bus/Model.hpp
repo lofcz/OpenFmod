@@ -2,6 +2,7 @@
 #define OPENFMOD_STUDIO_BUS_MODEL_HPP
 #include "OpenFmod/Studio/Bus/Routing.hpp"
 #include "OpenFmod/Studio/Bus/Controls.hpp"
+#include <limits>
 namespace OpenFmod::Studio {
 enum class BusKind { Input, Group, Master, Return };
 struct BusEffect {
@@ -17,7 +18,7 @@ struct Bus {
     std::vector<BusEffect> PreEffects;
     std::vector<BusEffect> PostEffects;
     MixControls Levels;
-    std::int32_t MaximumInstances{};
+    std::int32_t MaximumInstances{std::numeric_limits<std::int32_t>::max()};
     std::int32_t StealingMode{};
     std::int32_t ChannelIndex{};
     std::uint32_t ChannelOrder{};

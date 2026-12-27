@@ -45,10 +45,19 @@ void System::UnloadBank(const Bank::Guid& bank) {
     affected.clear();
     context->Retain({});
     if (output) context->Buses.ClearOutput();
+    else {
+        std::vector<SnapshotLayer> activeSnapshots;
+        for (const auto& entry : context->Events) if (auto instance = entry.lock(); instance && instance->IsPlaying() && instance->state->Snapshot) {
+            const auto& layers = instance->state->Snapshot->GetLayers();
+            activeSnapshots.insert(activeSnapshots.end(), layers.begin(), layers.end());
+        }
+        context->Buses.SetSnapshots(activeSnapshots);
+    }
     context->Resources.Unload(bank);
     context->Globals.Refresh(context->Resources);
     context->Buses.Refresh();
     context->Sources.PruneDecoded();
+    context->Playlists.Prune();
 }
 void System::ExchangeSamples(Library& prepared, const Bank::Guid& bank) {
     context->Resources.ExchangeSamples(prepared, bank);

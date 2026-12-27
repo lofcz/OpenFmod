@@ -49,8 +49,10 @@ private:
     std::map<Bank::Guid, std::uint32_t> schedulingModes;
     std::map<Bank::Guid, std::shared_ptr<const AutomationBindings>> automationBindings;
     std::map<Bank::Guid, std::uint32_t> timelineDurations;
+    std::map<Bank::Guid, std::vector<Bank::Guid>> limitedGroups;
     std::uint64_t inspectionRevision{};
     void refreshInspectionCache();
+    const std::vector<Bank::Guid>& limitedGroupBuses(const Bank::Guid& inputBus);
     std::vector<std::shared_ptr<EventInstance>> retained;
     std::map<Bank::Guid, std::uint64_t> lastStarts;
     std::uint64_t launchSequence{};

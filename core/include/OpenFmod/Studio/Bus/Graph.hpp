@@ -12,7 +12,7 @@ public:
     BusGraph(const Library& library, std::uint32_t sampleRate, Audio::Mixer::Access access = Audio::Mixer::Access::Synchronized);
     void SetSendDelay(std::size_t frames);
     void Refresh();
-    float Audibility(std::uint64_t scope, bool spatial = true) const;
+    float Audibility(std::uint64_t scope, bool spatial = true, const Bank::Guid& stopBus = {}) const;
     bool OwnsOutput(const Bank::Guid& bank) const;
     void ClearOutput();
     void SetRenderErrorHandler(std::function<void(const char*)> fn) { graph.RenderError = std::move(fn); }

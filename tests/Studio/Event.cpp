@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 void CheckEvent() {
@@ -1108,6 +1110,600 @@ void CheckEvent() {
             ev->Stop(true);
             checkMarkers(ev->ConsumeMarkers(), {{"a", 0}, {"b", 480}, {"c", 960}},
                 "Pause or Stop(true) corrupted or cleared queued markers");
+        }
+    }
+
+    // RuntimeContext::Render() must clear stale Commands on exception and tolerate Events reallocation in EventError.
+    {
+        // 1. Stale Commands cleared on exception (instantaneous command start cycle).
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid cycleInst{170}, cycleEv{171};
+            auto& cmdInst = project.Instruments[cycleInst];
+            cmdInst.Definition.Id = cycleInst;
+            cmdInst.Definition.Source = CommandInstrument{4, cycleEv, 0.f};
+            cmdInst.Settings.Properties = {{2, 0.f}, {8, 100.f}};
+            cmdInst.Settings.Routing.Bus = {3};
+            cmdInst.Settings.MaximumInstances = 4;
+            auto& cDef = project.Events[cycleEv].Definition;
+            cDef.Id = cycleEv;
+            cDef.InputBus = {2};
+            cDef.MasterBus = {3};
+            cDef.MaximumInstances = 4;
+            cDef.Flags = 0x1800;
+            cDef.Instruments = {cycleInst};
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance(cycleEv);
+            ev->Start();
+            std::vector<float> buf(2 * 10);
+            bool threw = false;
+            try { sys.Render(buf.data(), 10); }
+            catch (const FormatError&) { threw = true; }
+            if (!threw) throw std::runtime_error("Instantaneous command start cycle did not throw");
+            if (!sys.GetContext().Commands.empty()) {
+                throw std::runtime_error("RuntimeContext::Render() retained stale Commands after exception");
+            }
+            sys.Render(buf.data(), 10);
+        }
+
+        // 2. EventError calling CreateInstance() reallocating Events must not invalidate iteration.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid badTl{172}, badInst{173}, badEv{174};
+            auto& bi = project.Instruments[badInst];
+            bi.Definition.Id = badInst;
+            bi.Definition.Source = CommandInstrument{99, Bank::Guid{}, 0.f};
+            bi.Settings.Properties = {{2, 0.f}, {8, 100.f}};
+            bi.Settings.Routing.Bus = {3};
+            bi.Settings.MaximumInstances = 4;
+            auto& tl = project.Timelines[badTl];
+            tl.Definition.Id = badTl;
+            tl.Definition.Triggered.push_back({badInst, 48, 480});
+            auto& bDef = project.Events[badEv].Definition;
+            bDef.Id = badEv;
+            bDef.InputBus = {2};
+            bDef.MasterBus = {3};
+            bDef.Timeline = badTl;
+            bDef.MaximumInstances = 4;
+            bDef.Flags = 0x1800;
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 200, 0.5f));
+            std::vector<std::shared_ptr<EventInstance>> spawned;
+            bool errorHandled = false;
+            sys.GetContext().EventError = [&](const Bank::Guid& id, const char* msg) {
+                if (id == badEv && msg && *msg != '\0') errorHandled = true;
+                for (int k = 0; k < 64; ++k) spawned.push_back(sys.CreateInstance({5}));
+            };
+            auto bad = sys.CreateInstance(badEv);
+            auto good = sys.CreateInstance({5});
+            bad->Start();
+            good->Start();
+            std::vector<float> buf(2 * 80);
+            sys.Render(buf.data(), 80);
+            if (!errorHandled || bad->IsPlaying() || !good->IsPlaying() || spawned.size() != 64
+                || std::abs(buf.back() - 0.5f) > 0.01f) {
+                throw std::runtime_error("EventError reallocating Events broke RuntimeContext::Render()");
+            }
+        }
+    }
+
+    // System::UnloadBank() must immediately clear/re-collect active snapshot layers on BusGraph.
+    {
+        const Bank::Guid masterBus{2}, groupBus{180}, bankMaster{181}, bankSnapA{182}, bankSnapB{183};
+        const Bank::Guid snapAId{184}, snapEvA{185}, snapBusA{186}, snapBId{187}, snapEvB{188}, snapBusB{189};
+
+        Project masterProj{};
+        masterProj.Id = bankMaster;
+        auto& root = masterProj.Buses[masterBus];
+        root.Id = masterBus;
+        root.Kind = BusKind::Master;
+        root.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        auto& group = masterProj.Buses[groupBus];
+        group.Id = groupBus;
+        group.Kind = BusKind::Group;
+        group.Routing.Bus = masterBus;
+        group.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+
+        const auto makeSnapBank = [&](const Bank::Guid& bankId, const Bank::Guid& busId, const Bank::Guid& snapId,
+                                      const Bank::Guid& evId, std::int32_t priority, float semitones) {
+            Project proj{};
+            proj.Id = bankId;
+            auto& bus = proj.Buses[busId];
+            bus.Id = busId;
+            bus.Kind = BusKind::Group;
+            bus.Routing.Bus = masterBus;
+            bus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+            auto& snap = proj.Snapshots[snapId];
+            snap.Id = snapId;
+            snap.Priority = priority;
+            snap.Intensity = 100.f;
+            snap.Resolution = SnapshotResolution::Replace;
+            snap.Values.push_back({1000, groupBus, 1, semitones});
+            auto& def = proj.Events[evId].Definition;
+            def.Id = evId;
+            def.InputBus = masterBus;
+            def.MasterBus = busId;
+            def.Snapshot = snapId;
+            def.MaximumInstances = 4;
+            def.Flags = 0x1802;
+            return proj;
+        };
+
+        System sys(1000);
+        sys.SetMixBlock(0);
+        sys.LoadBank(std::move(masterProj));
+        sys.LoadBank(makeSnapBank(bankSnapA, snapBusA, snapAId, snapEvA, 1, 12.f));
+        sys.LoadBank(makeSnapBank(bankSnapB, snapBusB, snapBId, snapEvB, 2, -12.f));
+        sys.GetContext().Buses.Resolve(groupBus);
+
+        auto instA = sys.CreateInstance(snapEvA);
+        auto instB = sys.CreateInstance(snapEvB);
+        instA->Start();
+        instB->Start();
+        std::vector<float> buf(2 * 10);
+        sys.Render(buf.data(), 10);
+        if (std::abs(sys.GetContext().Buses.GetMixer(groupBus).GetPitch() - 0.5f) > 0.001f) {
+            throw std::runtime_error("Expected active snapshots to apply priority-2 pitch");
+        }
+        sys.UnloadBank(bankSnapB);
+        if (std::abs(sys.GetContext().Buses.GetMixer(groupBus).GetPitch() - 2.0f) > 0.001f) {
+            throw std::runtime_error("UnloadBank did not immediately re-collect remaining live snapshots");
+        }
+        sys.UnloadBank(bankSnapA);
+        if (std::abs(sys.GetContext().Buses.GetMixer(groupBus).GetPitch() - 1.0f) > 0.001f) {
+            throw std::runtime_error("UnloadBank left stale snapshot layers on BusGraph");
+        }
+        sys.UnloadBank(bankMaster);
+    }
+
+    // System::UnloadBank() must prune unloaded PlaylistCursor entries from global PlaylistState.
+    {
+        const Bank::Guid masterBus{2}, bankMaster{190}, bankPlay{191};
+        const Bank::Guid evBus{192}, multiId{193}, childA{194}, childB{195}, playEv{196};
+
+        Project masterProj{};
+        masterProj.Id = bankMaster;
+        auto& root = masterProj.Buses[masterBus];
+        root.Id = masterBus;
+        root.Kind = BusKind::Master;
+        root.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+
+        Project playProj{};
+        playProj.Id = bankPlay;
+        auto& bus = playProj.Buses[evBus];
+        bus.Id = evBus;
+        bus.Kind = BusKind::Group;
+        bus.Routing.Bus = masterBus;
+        bus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+
+        auto& instA = playProj.Instruments[childA];
+        instA.Definition.Id = childA;
+        instA.Definition.Source = ProgrammerInstrument{"first"};
+        instA.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        instA.Settings.MaximumInstances = 4;
+
+        auto& instB = playProj.Instruments[childB];
+        instB.Definition.Id = childB;
+        instB.Definition.Source = ProgrammerInstrument{"second"};
+        instB.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        instB.Settings.MaximumInstances = 4;
+
+        auto& multi = playProj.Instruments[multiId];
+        multi.Definition.Id = multiId;
+        multi.Definition.Source = MultiInstrument{};
+        multi.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        multi.Settings.Routing.Bus = evBus;
+        multi.Settings.MaximumInstances = 4;
+        multi.Variants = Playlist{3, 1, {{childA, 1.f}, {childB, 1.f}}};
+
+        auto& def = playProj.Events[playEv].Definition;
+        def.Id = playEv;
+        def.InputBus = masterBus;
+        def.MasterBus = evBus;
+        def.MaximumInstances = 4;
+        def.Flags = 0x1800;
+        def.Instruments = {multiId};
+
+        System sys(1000);
+        sys.SetMixBlock(0);
+        sys.LoadBank(std::move(masterProj));
+        sys.LoadBank(playProj);
+        std::vector<std::string> triggered;
+        sys.SetProgrammerSoundFactory([&](const std::string& name) {
+            triggered.push_back(name);
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 10};
+            pcm->Samples.assign(20, 1.f);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+
+        auto first = sys.CreateInstance(playEv);
+        first->Start();
+        std::vector<float> buf(2 * 20);
+        sys.Render(buf.data(), 20);
+        std::weak_ptr<PlaylistCursor> cursorWeak = sys.GetContext().Playlists.Acquire(multiId);
+        if (triggered != std::vector<std::string>{"first"} || cursorWeak.expired()) {
+            throw std::runtime_error("Expected global playlist cursor to advance on first play");
+        }
+        sys.UnloadBank(bankPlay);
+        if (!cursorWeak.expired()) {
+            throw std::runtime_error("UnloadBank did not prune unloaded PlaylistCursor from global PlaylistState");
+        }
+        sys.LoadBank(playProj);
+        auto afterReload = sys.CreateInstance(playEv);
+        afterReload->Start();
+        sys.Render(buf.data(), 20);
+        if (triggered != std::vector<std::string>{"first", "first"}) {
+            throw std::runtime_error("Reloaded bank reused stale global PlaylistCursor state");
+        }
+        sys.UnloadBank(bankPlay);
+        sys.UnloadBank(bankMaster);
+    }
+
+    // Group Bus MaximumInstances & StealingMode enforcement:
+    // Reject, Oldest, Quietest (with child bus gain weighting), atomic rollback
+    // when outer bus rejects, nested child exclusion, and Virtualize.
+    {
+        if (Bus{}.MaximumInstances != std::numeric_limits<std::int32_t>::max()) {
+            throw std::runtime_error("Bus::MaximumInstances did not default to INT32_MAX");
+        }
+        const auto addGroupBus = [](Project& project, const Bank::Guid& id, const Bank::Guid& parent,
+                                    std::int32_t maxInstances, StealingMode mode, float volumeDb = 0.f) {
+            auto& bus = project.Buses[id];
+            bus.Id = id;
+            bus.Kind = BusKind::Group;
+            bus.Routing.Bus = parent;
+            bus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+            bus.MaximumInstances = maxInstances;
+            bus.StealingMode = static_cast<std::int32_t>(mode);
+            bus.Levels.VolumeDecibels = volumeDb;
+        };
+        const auto addSimpleEvent = [](Project& project, const Bank::Guid& evId, const Bank::Guid& masterBusId,
+                                       const Bank::Guid& instId, const Bank::Guid& inputBus,
+                                       std::uint32_t maxInstances, StealingMode mode) {
+            auto& bus = project.Buses[masterBusId];
+            bus.Id = masterBusId;
+            bus.Kind = BusKind::Group;
+            bus.Routing.Bus = inputBus;
+            bus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+
+            auto& inst = project.Instruments[instId];
+            inst.Definition.Id = instId;
+            inst.Definition.Source = ProgrammerInstrument{"tone"};
+            inst.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+            inst.Settings.Routing.Bus = masterBusId;
+            inst.Settings.MaximumInstances = 4;
+
+            auto& def = project.Events[evId].Definition;
+            def.Id = evId;
+            def.InputBus = inputBus;
+            def.MasterBus = masterBusId;
+            def.MaximumInstances = maxInstances;
+            def.Stealing = mode;
+            def.Flags = 0x1800;
+            def.Instruments = {instId};
+        };
+
+        // 1. Group Bus Reject across distinct events.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid group{200, 1}, evA{200, 2}, busA{200, 3}, instA{200, 4};
+            const Bank::Guid evB{200, 5}, busB{200, 6}, instB{200, 7};
+            addGroupBus(project, group, {2}, 2, StealingMode::Reject);
+            addSimpleEvent(project, evA, busA, instA, group, 4, StealingMode::Oldest);
+            addSimpleEvent(project, evB, busB, instB, group, 4, StealingMode::Oldest);
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+
+            auto a1 = sys.CreateInstance(evA);
+            auto b1 = sys.CreateInstance(evB);
+            auto a2 = sys.CreateInstance(evA);
+            a1->Start();
+            b1->Start();
+            a2->Start();
+            if (!a1->IsPlaying() || !b1->IsPlaying() || a2->IsPlaying()) {
+                throw std::runtime_error("Group Bus Reject failed to reject instance above bus limit");
+            }
+            a1->Stop(true);
+            a2->Start();
+            if (!a2->IsPlaying() || !b1->IsPlaying()) {
+                throw std::runtime_error("Group Bus Reject did not admit after slot freed");
+            }
+        }
+
+        // 2. Group Bus Oldest steals oldest instance across distinct events.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid group{201, 1}, evA{201, 2}, busA{201, 3}, instA{201, 4};
+            const Bank::Guid evB{201, 5}, busB{201, 6}, instB{201, 7};
+            addGroupBus(project, group, {2}, 2, StealingMode::Oldest);
+            addSimpleEvent(project, evA, busA, instA, group, 4, StealingMode::Reject);
+            addSimpleEvent(project, evB, busB, instB, group, 4, StealingMode::Reject);
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+
+            auto a1 = sys.CreateInstance(evA);
+            auto b1 = sys.CreateInstance(evB);
+            auto b2 = sys.CreateInstance(evB);
+            auto a2 = sys.CreateInstance(evA);
+            a1->Start();
+            b1->Start();
+            b2->Start();
+            if (a1->IsPlaying() || !b1->IsPlaying() || !b2->IsPlaying()) {
+                throw std::runtime_error("Group Bus Oldest did not steal oldest cross-event instance");
+            }
+            a2->Start();
+            if (b1->IsPlaying() || !b2->IsPlaying() || !a2->IsPlaying()) {
+                throw std::runtime_error("Group Bus Oldest did not steal second oldest cross-event instance");
+            }
+        }
+
+        // 3. Group Bus Quietest reflects intermediate child bus gains (and treats 0 / INT32_MAX as unlimited).
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid shared{202, 1}, quietChild{202, 2}, loudChild{202, 3};
+            const Bank::Guid evQ{202, 4}, busQ{202, 5}, instQ{202, 6};
+            const Bank::Guid evL{202, 7}, busL{202, 8}, instL{202, 9};
+            addGroupBus(project, shared, {2}, 1, StealingMode::Quietest);
+            addGroupBus(project, quietChild, shared, std::numeric_limits<std::int32_t>::max(), StealingMode::Reject, -12.f);
+            addGroupBus(project, loudChild, shared, 0, StealingMode::Reject, 0.f);
+            addSimpleEvent(project, evQ, busQ, instQ, quietChild, 4, StealingMode::Oldest);
+            addSimpleEvent(project, evL, busL, instL, loudChild, 4, StealingMode::Oldest);
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+
+            auto q1 = sys.CreateInstance(evQ);
+            q1->SetMix(1.0f, 1.0f); // Effective at shared bus: ~0.251
+            q1->Start();
+
+            auto l1 = sys.CreateInstance(evL);
+            l1->SetMix(0.5f, 1.0f); // Effective at shared bus: 0.5 > ~0.251
+            l1->Start();
+            if (q1->IsPlaying() || !l1->IsPlaying()) {
+                throw std::runtime_error("Group Bus Quietest ignored child bus attenuation when stealing");
+            }
+
+            auto q2 = sys.CreateInstance(evQ);
+            q2->SetMix(1.0f, 1.0f); // Effective at shared bus: ~0.251 < 0.5
+            q2->Start();
+            if (q2->IsPlaying() || !l1->IsPlaying()) {
+                throw std::runtime_error("Group Bus Quietest allowed quieter child-bus event to steal louder event");
+            }
+
+            // Boosting child bus user volume must immediately update Quietest comparison.
+            sys.SetBusVolume(quietChild, 4.0f); // Effective at shared bus: ~1.005 > 0.5
+            q2->Start();
+            if (!q2->IsPlaying() || l1->IsPlaying()) {
+                throw std::runtime_error("Group Bus Quietest did not reflect updated child bus user volume");
+            }
+        }
+
+        // 4. Atomic rollback when outer bus rejects (inner planned victim stays alive)
+        //    and planned victim exclusion when inner victim belongs to outer bus.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid outerGroup{203, 1}, innerGroup{203, 2};
+            const Bank::Guid childEv{203, 3}, childBus{203, 4}, childInst{203, 5};
+            const Bank::Guid siblingEv{203, 6}, siblingBus{203, 7}, siblingInst{203, 8};
+            const Bank::Guid parentEv{203, 9}, parentBus{203, 10}, linkInst{203, 11};
+            const Bank::Guid outerQuietest{203, 12}, qParentEv{203, 13}, qParentBus{203, 14}, qLinkInst{203, 15};
+            const Bank::Guid qChildEv{203, 16}, qChildBus{203, 17}, qChildInst{203, 18};
+
+            addGroupBus(project, outerGroup, {2}, 1, StealingMode::Reject);
+            addGroupBus(project, innerGroup, outerGroup, 1, StealingMode::Oldest);
+            addSimpleEvent(project, childEv, childBus, childInst, innerGroup, 1, StealingMode::Oldest);
+            addSimpleEvent(project, siblingEv, siblingBus, siblingInst, innerGroup, 4, StealingMode::Oldest);
+
+            auto& pBus = project.Buses[parentBus];
+            pBus.Id = parentBus;
+            pBus.Kind = BusKind::Group;
+            pBus.Routing.Bus = outerGroup;
+            pBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+            auto& link = project.Instruments[linkInst];
+            link.Definition.Id = linkInst;
+            link.Definition.Source = EventInstrument{childEv, 0, {}};
+            link.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+            link.Settings.Routing.Bus = parentBus;
+            link.Settings.MaximumInstances = 4;
+            auto& pDef = project.Events[parentEv].Definition;
+            pDef.Id = parentEv;
+            pDef.InputBus = outerGroup;
+            pDef.MasterBus = parentBus;
+            pDef.MaximumInstances = 4;
+            pDef.Stealing = StealingMode::Oldest;
+            pDef.Flags = 0x1800;
+            pDef.Instruments = {linkInst};
+
+            addGroupBus(project, outerQuietest, {2}, 1, StealingMode::Quietest);
+            addSimpleEvent(project, qChildEv, qChildBus, qChildInst, outerQuietest, 1, StealingMode::Oldest);
+            auto& qpBus = project.Buses[qParentBus];
+            qpBus.Id = qParentBus;
+            qpBus.Kind = BusKind::Group;
+            qpBus.Routing.Bus = outerQuietest;
+            qpBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+            auto& qLink = project.Instruments[qLinkInst];
+            qLink.Definition.Id = qLinkInst;
+            qLink.Definition.Source = EventInstrument{qChildEv, 0, {}};
+            qLink.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+            qLink.Settings.Routing.Bus = qParentBus;
+            qLink.Settings.MaximumInstances = 4;
+            auto& qpDef = project.Events[qParentEv].Definition;
+            qpDef.Id = qParentEv;
+            qpDef.InputBus = outerQuietest;
+            qpDef.MasterBus = qParentBus;
+            qpDef.MaximumInstances = 4;
+            qpDef.Stealing = StealingMode::Oldest;
+            qpDef.Flags = 0x1800;
+            qpDef.Instruments = {qLinkInst};
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+
+            // parent occupies outerGroup (1/1, Reject) and spawns nested childEv (occupying childEv 1/1, Oldest).
+            auto parent = sys.CreateInstance(parentEv);
+            parent->Start();
+            std::shared_ptr<EventInstance> nestedChild;
+            for (const auto& entry : sys.GetContext().Events) {
+                if (auto inst = entry.lock(); inst && inst->GetId() == childEv) nestedChild = inst;
+            }
+            if (!nestedChild || !nestedChild->IsPlaying()) {
+                throw std::runtime_error("Nested child event failed to start under parent on limited group bus");
+            }
+            // Top-level childEv plans nestedChild as event-level victim, then outerGroup Reject refuses it.
+            // Atomic rollback must leave nestedChild alive!
+            auto blocked = sys.CreateInstance(childEv);
+            blocked->Start();
+            if (blocked->IsPlaying() || !parent->IsPlaying() || !nestedChild->IsPlaying()) {
+                throw std::runtime_error("Outer group bus rejection did not roll back planned inner victim");
+            }
+            parent->Stop(true);
+
+            // When inner group bus victim IS on outerGroup, excluding planned victim allows replacement on outerGroup.
+            auto firstTop = sys.CreateInstance(childEv);
+            auto siblingTop = sys.CreateInstance(siblingEv);
+            firstTop->Start();
+            siblingTop->Start();
+            if (firstTop->IsPlaying() || !siblingTop->IsPlaying()) {
+                throw std::runtime_error("Inner planned victim was not excluded from outer group bus count");
+            }
+            siblingTop->Stop(true);
+
+            // Atomic rollback on outer Quietest loss, then full commit when incoming wins outer Quietest.
+            auto qParent = sys.CreateInstance(qParentEv);
+            qParent->SetMix(1.0f, 1.0f);
+            qParent->Start();
+            std::shared_ptr<EventInstance> qNested;
+            for (const auto& entry : sys.GetContext().Events) {
+                if (auto inst = entry.lock(); inst && inst->GetId() == qChildEv) qNested = inst;
+            }
+            if (!qNested || !qNested->IsPlaying()) {
+                throw std::runtime_error("Nested child under Quietest outer group bus failed to start");
+            }
+            auto quietIncoming = sys.CreateInstance(qChildEv);
+            quietIncoming->SetMix(0.25f, 1.0f);
+            quietIncoming->Start();
+            if (quietIncoming->IsPlaying() || !qParent->IsPlaying() || !qNested->IsPlaying()) {
+                throw std::runtime_error("Outer Quietest rejection did not roll back planned inner victim");
+            }
+            auto loudIncoming = sys.CreateInstance(qChildEv);
+            loudIncoming->SetMix(2.0f, 1.0f);
+            loudIncoming->Start();
+            if (!loudIncoming->IsPlaying() || qParent->IsPlaying() || qNested->IsPlaying()) {
+                throw std::runtime_error("Winning outer Quietest event did not commit planned victims");
+            }
+        }
+
+        // 5. Nested child events are excluded from group bus limits.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid limitedGroup{204, 1};
+            const Bank::Guid childEv{204, 2}, childBus{204, 3}, childInst{204, 4};
+            const Bank::Guid parentMasterEv{204, 5}, parentMasterBus{204, 6}, linkInst{204, 7};
+            const Bank::Guid topEv{204, 8}, topBus{204, 9}, topInst{204, 10};
+
+            addGroupBus(project, limitedGroup, {2}, 1, StealingMode::Reject);
+            addSimpleEvent(project, childEv, childBus, childInst, limitedGroup, 4, StealingMode::Oldest);
+            addSimpleEvent(project, topEv, topBus, topInst, limitedGroup, 4, StealingMode::Oldest);
+
+            auto& pmBus = project.Buses[parentMasterBus];
+            pmBus.Id = parentMasterBus;
+            pmBus.Kind = BusKind::Group;
+            pmBus.Routing.Bus = {2};
+            pmBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+            auto& link = project.Instruments[linkInst];
+            link.Definition.Id = linkInst;
+            link.Definition.Source = EventInstrument{childEv, 0, {}};
+            link.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+            link.Settings.Routing.Bus = parentMasterBus;
+            link.Settings.MaximumInstances = 4;
+            auto& pmDef = project.Events[parentMasterEv].Definition;
+            pmDef.Id = parentMasterEv;
+            pmDef.InputBus = {2};
+            pmDef.MasterBus = parentMasterBus;
+            pmDef.MaximumInstances = 4;
+            pmDef.Stealing = StealingMode::Oldest;
+            pmDef.Flags = 0x1800;
+            pmDef.Instruments = {linkInst};
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000, 0.5f));
+
+            // Nested childEv has InputBus == limitedGroup, but runs nested under parentMasterEv (on Master).
+            // It MUST NOT consume the 1/1 slot on limitedGroup.
+            auto parent = sys.CreateInstance(parentMasterEv);
+            parent->Start();
+            auto top1 = sys.CreateInstance(topEv);
+            auto top2 = sys.CreateInstance(topEv);
+            top1->Start();
+            top2->Start();
+            if (!top1->IsPlaying() || top2->IsPlaying()) {
+                throw std::runtime_error("Nested child event erroneously counted against mixer group bus limit");
+            }
+            std::vector<float> audio(2 * 80);
+            sys.Render(audio.data(), 80);
+            if (std::abs(audio.back() - 1.0f) > 0.05f) {
+                throw std::runtime_error("Expected both nested child and top-level event to render audio");
+            }
+        }
+
+        // 6. Group Bus Virtualize (child bus gain weighting and eventVirtual || busVirtual).
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid virtGroup{205, 1}, quietSub{205, 2}, loudSub{205, 3};
+            const Bank::Guid evQ{205, 4}, busQ{205, 5}, instQ{205, 6};
+            const Bank::Guid evL{205, 7}, busL{205, 8}, instL{205, 9};
+            addGroupBus(project, virtGroup, {2}, 2, StealingMode::Virtualize);
+            addGroupBus(project, quietSub, virtGroup, std::numeric_limits<std::int32_t>::max(), StealingMode::Reject, -12.f);
+            addGroupBus(project, loudSub, virtGroup, std::numeric_limits<std::int32_t>::max(), StealingMode::Reject, 0.f);
+            addSimpleEvent(project, evQ, busQ, instQ, quietSub, 4, StealingMode::Oldest);
+            addSimpleEvent(project, evL, busL, instL, loudSub, 1, StealingMode::Virtualize);
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+
+            auto q1 = sys.CreateInstance(evQ);
+            auto l1 = sys.CreateInstance(evL);
+            auto l2 = sys.CreateInstance(evL);
+            q1->SetMix(1.0f, 1.0f); // Effective at virtGroup: ~0.251
+            l1->SetMix(0.6f, 1.0f); // Effective at virtGroup: 0.6 (eventVirtual = true, busVirtual = false)
+            l2->SetMix(0.9f, 1.0f); // Effective at virtGroup: 0.9 (audible)
+            q1->Start();
+            l1->Start();
+            l2->Start();
+
+            std::vector<float> audio(2 * 20);
+            sys.Render(audio.data(), 20);
+            if (l2->IsVirtual() || !l1->IsVirtual() || !q1->IsVirtual()) {
+                throw std::runtime_error("Group Bus Virtualize failed eventVirtual || busVirtual combination");
+            }
+
+            // Stopping l2 leaves l1 (1/1 on evL) and q1 (2/2 on virtGroup) both un-virtualized.
+            l2->Stop(true);
+            sys.Render(audio.data(), 20);
+            if (l1->IsVirtual() || q1->IsVirtual()) {
+                throw std::runtime_error("Group Bus Virtualize did not un-virtualize remaining instances");
+            }
         }
     }
 }

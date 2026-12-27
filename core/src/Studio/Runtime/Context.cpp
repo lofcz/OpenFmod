@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <set>
 namespace OpenFmod::Studio {
 RuntimeContext::RuntimeContext(std::uint32_t sampleRate, std::uint32_t seed)
     : Sources(Resources), Buses(Resources, sampleRate, Audio::Mixer::Access::Serialized), Globals(Resources), Playlists(Resources), Clock(sampleRate), SampleRate(sampleRate), generator(seed) { Buses.SetSendDelay(MixBlock); }
@@ -16,7 +17,25 @@ void RuntimeContext::refreshInspectionCache() {
     schedulingModes.clear();
     automationBindings.clear();
     timelineDurations.clear();
+    limitedGroups.clear();
     inspectionRevision = revision;
+}
+const std::vector<Bank::Guid>& RuntimeContext::limitedGroupBuses(const Bank::Guid& inputBus) {
+    refreshInspectionCache();
+    if (const auto found = limitedGroups.find(inputBus); found != limitedGroups.end()) return found->second;
+    std::vector<Bank::Guid> chain;
+    std::set<Bank::Guid> visited;
+    for (auto current = inputBus; current != Bank::Guid{};) {
+        if (!visited.insert(current).second) throw FormatError("Cyclic bus routing");
+        if (!Resources.Contains<Bus>(current)) break;
+        const auto& bus = Resources.Require<Bus>(current);
+        if (bus.Kind == BusKind::Group && bus.MaximumInstances > 0
+            && bus.MaximumInstances != std::numeric_limits<std::int32_t>::max()) {
+            chain.push_back(current);
+        }
+        current = bus.Routing.Bus;
+    }
+    return limitedGroups.emplace(inputBus, std::move(chain)).first->second;
 }
 std::shared_ptr<const AutomationBindings> RuntimeContext::GetAutomationBindings(const Event& event) {
     refreshInspectionCache();
@@ -55,7 +74,7 @@ void RuntimeContext::Retain(const std::shared_ptr<EventInstance>& event) {
     if (std::find(retained.begin(), retained.end(), event) == retained.end()) retained.push_back(event);
 }
 void RuntimeContext::StopAll(bool immediate) {
-    for (const auto& entry : Events) if (auto event = entry.lock()) event->Stop(immediate);
+    for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock()) event->Stop(immediate);
     if (immediate) { retained.clear(); Commands.clear(); }
 }
 void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* profile) {
@@ -91,13 +110,13 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             // The transport and PCM mixer must see the same bus pitch, even
             // on the first block after a snapshot parameter changes.
             snapshots.clear();
-            for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
+            for (std::size_t i = 0; i < prepared && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
                 if (!event->state->NeedsPrepare() || !event->state->Transport)
                     dispatch(event, [&] { event->state->Update(); });
-                collectSnapshot(event);
+                if (event->IsPlaying()) collectSnapshot(event);
             }
             Buses.SetSnapshots(snapshots);
-            for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
+            for (std::size_t i = 0; i < prepared && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
                 dispatch(event, [&] { event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick())); });
             std::size_t remaining = block;
             while (remaining) {
@@ -123,14 +142,15 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                 }
                 snapshots.clear();
                 auto count = remaining;
-                for (const auto& entry : Events) if (auto event = entry.lock(); event && event->IsPlaying()) {
+                const auto eventCount = Events.size();
+                for (std::size_t i = 0; i < eventCount && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
                     dispatch(event, [&] {
                         if (const auto next = event->state->NextBoundary()) {
                             if (*next <= Clock.GetTick()) throw FormatError("Event scheduler did not consume a due boundary");
                             count = std::min<std::uint64_t>(count, Clock.FramesUntil(*next));
                         }
                     });
-                    collectSnapshot(event);
+                    if (event->IsPlaying()) collectSnapshot(event);
                 }
                 const auto busStarted = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 Buses.SetSnapshots(snapshots);
@@ -154,6 +174,7 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
         snapshots.clear();
         rendering = false;
     } catch (...) {
+        Commands.clear();
         pendingCommands.clear();
         snapshots.clear();
         rendering = false;
