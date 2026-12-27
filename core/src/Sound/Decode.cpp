@@ -123,7 +123,9 @@ std::vector<float> decodePcm(const Sample& sample, std::size_t bytesPerSample) {
 }
 
 // FMOD FSB5 IMA-ADPCM: 36 * channels bytes per block, 64 frames per block.
-// Header per block: `channels` entries of {int16_t predictor, uint8_t stepIndex, uint8_t reserved}.
+// Header per block for channels <= 2: `channels` entries of {int16_t predictor, int8_t stepIndex, uint8_t reserved}.
+// For channels > 2 all predictors come first, then all {stepIndex, reserved} pairs.
+// The predictor is the block's first frame, so the last nibble of each channel is unused.
 // Data: interleaved chunks of 4 bytes/channel (8 nibbles) for channels <= 2 (Xbox IMA layout),
 // or 2 bytes/channel (4 nibbles) for channels > 2 (multi-channel FSB IMA layout).
 std::vector<float> decodeImaAdpcm(const Sample& sample) {
@@ -149,21 +151,26 @@ std::vector<float> decodeImaAdpcm(const Sample& sample) {
     for (std::size_t block = 0; block < blocksNeeded; ++block) {
         const unsigned char* ptr = src + block * blockBytes;
         for (std::size_t ch = 0; ch < channels; ++ch) {
-            predictor[ch] = static_cast<int>(readS16Le(ptr + ch * 4));
-            stepIndex[ch] = std::clamp(static_cast<int>(ptr[ch * 4 + 2]), 0, 88);
+            const unsigned char* history = ptr + ch * (channels <= 2 ? 4 : 2);
+            const unsigned char* step = channels <= 2 ? history + 2 : history + channels * 2;
+            predictor[ch] = static_cast<int>(readS16Le(history));
+            stepIndex[ch] = *step > 127 ? 0 : std::min(static_cast<int>(*step), 88);
+            const std::size_t first = block * kFramesPerBlock;
+            if (first < frames) out[first * channels + ch] = static_cast<float>(predictor[ch]) / 32768.0f;
         }
         const unsigned char* dataPtr = ptr + channels * 4;
-        std::size_t blockFrame = 0;
+        const std::size_t blockEnd = std::min(frames, (block + 1) * kFramesPerBlock);
+        std::size_t blockFrame = 1;
         for (std::size_t chunk = 0; chunk < chunksPerBlock; ++chunk) {
             for (std::size_t ch = 0; ch < channels; ++ch) {
                 for (std::size_t b = 0; b < chunkBytes; ++b) {
                     const std::uint8_t byte = *dataPtr++;
                     const std::size_t f0 = block * kFramesPerBlock + blockFrame + b * 2;
                     const int s0 = decodeImaNibble(static_cast<std::uint8_t>(byte & 0x0Fu), predictor[ch], stepIndex[ch]);
-                    if (f0 < frames) out[f0 * channels + ch] = static_cast<float>(s0) / 32768.0f;
+                    if (f0 < blockEnd) out[f0 * channels + ch] = static_cast<float>(s0) / 32768.0f;
                     const std::size_t f1 = f0 + 1;
                     const int s1 = decodeImaNibble(static_cast<std::uint8_t>((byte >> 4) & 0x0Fu), predictor[ch], stepIndex[ch]);
-                    if (f1 < frames) out[f1 * channels + ch] = static_cast<float>(s1) / 32768.0f;
+                    if (f1 < blockEnd) out[f1 * channels + ch] = static_cast<float>(s1) / 32768.0f;
                 }
             }
             blockFrame += chunkBytes * 2;
@@ -174,7 +181,7 @@ std::vector<float> decodeImaAdpcm(const Sample& sample) {
 
 // FMOD FADPCM: 140 bytes per channel block, 256 frames per block.
 // Per-channel 140-byte block layout:
-//   [0..3]   uint32_t coefs   (8 x 4-bit indices masked & 0x07, one per 32-sample group)
+//   [0..3]   uint32_t coefs   (8 x 4-bit indices modulo 7, one per 32-sample group)
 //   [4..7]   uint32_t shifts  (8 x 4-bit shift values, one per 32-sample group)
 //   [8..9]   int16_t  hist1   (s[n-1])
 //   [10..11] int16_t  hist2   (s[n-2])
@@ -206,14 +213,13 @@ std::vector<float> decodeFadpcm(const Sample& sample) {
 
             std::size_t blockFrame = 0;
             for (std::size_t group = 0; group < 8; ++group) {
-                const std::size_t coefIdx = static_cast<std::size_t>(coefs & 0x07u);
-                const std::uint32_t rawShift = shifts & 0x0Fu;
+                const std::size_t coefIdx = static_cast<std::size_t>((coefs & 0x0Fu) % 7u);
+                const std::uint32_t shift = shifts & 0x0Fu;
                 coefs >>= 4;
                 shifts >>= 4;
 
                 const std::int32_t c1 = kFadpcmCoefs[coefIdx][0];
                 const std::int32_t c2 = kFadpcmCoefs[coefIdx][1];
-                const std::uint32_t shift = std::min<std::uint32_t>(rawShift, 12u);
                 const std::int32_t scale = static_cast<std::int32_t>(1u << (6u + shift));
 
                 for (std::size_t wordIdx = 0; wordIdx < 4; ++wordIdx) {
@@ -224,7 +230,7 @@ std::vector<float> decodeFadpcm(const Sample& sample) {
                         word >>= 4;
                         const std::int32_t s = (n >= 8u ? static_cast<std::int32_t>(n) - 16 : static_cast<std::int32_t>(n));
                         const std::int32_t residual = s * scale;
-                        std::int32_t decoded = (residual + hist1 * c1 - hist2 * c2 + 32) >> 6;
+                        std::int32_t decoded = (residual + hist1 * c1 - hist2 * c2) >> 6;
                         decoded = std::clamp(decoded, -32768, 32767);
                         hist2 = hist1;
                         hist1 = decoded;

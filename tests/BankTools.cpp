@@ -149,6 +149,7 @@ void checkPcmCodecs() {
 
 void checkImaAdpcm() {
     // Mono 36-byte block: initial predictor = 1000, stepIndex = 20 (step = 50).
+    // The header predictor is the first frame. FMOD decodes 63 nibbles after it and skips the 64th.
     // First byte = 0x84 => low nibble 4 (+diff = 50>>3 + 50 = 6 + 50 = 56 => 1056, idx=20+2=22, step=60),
     // high nibble 8 (-diff = -(60>>3) = -7 => 1049, idx=22-1=21).
     std::string block;
@@ -156,13 +157,19 @@ void checkImaAdpcm() {
     block.push_back(static_cast<char>(20));
     block.push_back('\0');
     block.push_back(static_cast<char>(0x84));
-    block.append(31, '\0');
-    const auto fsb = makeSingleSampleFsb5(7, 9, 0, 64, block, 0);
+    block.append(30, '\0');
+    block.push_back(static_cast<char>(0x70)); // the unused last nibble
+    TestData::Append(block, static_cast<std::uint16_t>(-2000), 2);
+    block.push_back(static_cast<char>(20));
+    block.append(33, '\0');
+    const auto fsb = makeSingleSampleFsb5(7, 9, 0, 128, block, 0);
     const auto bank = OpenFmod::Sound::ReadBank(fsb);
     const auto pcm = OpenFmod::Sound::DecodeSample(bank, 0);
-    if (pcm.size() != 64) throw std::runtime_error("IMA-ADPCM mono frame count mismatch");
-    assertNear(pcm[0], 1056.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono[0]");
-    assertNear(pcm[1], 1049.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono[1]");
+    if (pcm.size() != 128) throw std::runtime_error("IMA-ADPCM mono frame count mismatch");
+    assertNear(pcm[0], 1000.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono[0]");
+    assertNear(pcm[1], 1056.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono[1]");
+    assertNear(pcm[2], 1049.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono[2]");
+    assertNear(pcm[64], -2000.0f / 32768.0f, 1e-6f, "IMA-ADPCM mono second block");
 
     // Stereo 72-byte block with saturation check on channel 0 (pred=32760, idx=88, nibble=7 => clamps at 32767)
     // and channel 1 (pred=-32760, idx=88, nibble=15 => clamps at -32768).
@@ -184,31 +191,55 @@ void checkImaAdpcm() {
     const auto stereoBank = OpenFmod::Sound::ReadBank(stereoFsb);
     const auto stereoPcm = OpenFmod::Sound::DecodeSample(stereoBank, 0);
     if (stereoPcm.size() != 128) throw std::runtime_error("IMA-ADPCM stereo sample count mismatch");
-    assertNear(stereoPcm[0], 32767.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch0 saturate");
-    assertNear(stereoPcm[1], -32768.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch1 saturate");
+    assertNear(stereoPcm[0], 32760.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch0 header");
+    assertNear(stereoPcm[1], -32760.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch1 header");
+    assertNear(stereoPcm[2], 32767.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch0 saturate");
+    assertNear(stereoPcm[3], -32768.0f / 32768.0f, 1e-6f, "IMA-ADPCM stereo ch1 saturate");
+
+    // Above two channels a block starts with every predictor, then every step index.
+    std::string surround;
+    for (int ch = 0; ch < 6; ++ch) TestData::Append(surround, static_cast<std::uint16_t>(1000 * (ch + 1)), 2);
+    for (int ch = 0; ch < 6; ++ch) TestData::Append(surround, 20, 2);
+    for (int ch = 0; ch < 6; ++ch) TestData::Append(surround, 0x0004, 2); // first nibble 4 => +56, as in mono
+    surround.append(180, '\0');
+    const auto surroundPcm = OpenFmod::Sound::DecodeSample(
+        OpenFmod::Sound::ReadBank(makeSingleSampleFsb5(7, 9, 2, 64, surround, 0)), 0);
+    if (surroundPcm.size() != 64 * 6) throw std::runtime_error("IMA-ADPCM surround sample count mismatch");
+    for (std::size_t ch = 0; ch < 6; ++ch) {
+        const auto start = 1000.0f * static_cast<float>(ch + 1);
+        assertNear(surroundPcm[ch], start / 32768.0f, 1e-6f, "IMA-ADPCM surround header");
+        assertNear(surroundPcm[6 + ch], (start + 56.0f) / 32768.0f, 1e-6f, "IMA-ADPCM surround first nibble");
+    }
 }
 
 void checkFadpcm() {
     // Deterministic 140-byte mono FADPCM block:
-    // Group 0: coefIdx = 1 ({60, 0}), rawShift = 4 (rshift = 18 => nibble * 16 before >> 6? Let's compute exact):
+    // Group 0: coefIdx = 1 ({60, 0}), shift = 4. The sum is truncated, not rounded.
     //   nibble = +2: (2 << 28) >> 18 = 2048.
-    //   hist1 = 64, hist2 = 0 => (2048 + 64 * 60 - 0 + 32) >> 6 = (2048 + 3840 + 32) >> 6 = 5920 >> 6 = 92.
+    //   hist1 = 65, hist2 = 0 => (2048 + 65 * 60) >> 6 = 5948 >> 6 = 92 (92.94).
     //   next nibble = -1 (0xF): (-1 << 28) >> 18 = -1024.
-    //   hist1 = 92, hist2 = 64 => (-1024 + 92 * 60 + 32) >> 6 = 4528 >> 6 = 70.
+    //   hist1 = 92 => (-1024 + 92 * 60) >> 6 = 4496 >> 6 = 70. The other nibbles let it decay to 4.
+    // Group 1: coefIdx = 8, which repeats 1, and shift = 13.
+    //   nibble = +1: (1 << 28) >> 9 = 524288 => (524288 + 4 * 60) >> 6 = 8195, then 8195 * 60 >> 6 = 7682.
     std::string block;
-    TestData::Append(block, 0x00000001u, 4); // group 0 coefIdx = 1
-    TestData::Append(block, 0x00000004u, 4); // group 0 rawShift = 4
-    TestData::Append(block, static_cast<std::uint16_t>(64), 2); // hist1 = 64
+    TestData::Append(block, 0x00000081u, 4); // coefIdx = 1, 8
+    TestData::Append(block, 0x000000D4u, 4); // shift = 4, 13
+    TestData::Append(block, static_cast<std::uint16_t>(65), 2); // hist1 = 65
     TestData::Append(block, static_cast<std::uint16_t>(0), 2);  // hist2 = 0
     // Word 0: low nibble = 2, second nibble = 0xF (-1), rest 0.
     TestData::Append(block, 0x000000F2u, 4);
-    block.append(124, '\0');
+    block.append(12, '\0');
+    TestData::Append(block, 0x00000001u, 4);
+    block.append(108, '\0');
     const auto fsb = makeSingleSampleFsb5(16, 9, 0, 256, block, 0);
     const auto bank = OpenFmod::Sound::ReadBank(fsb);
     const auto pcm = OpenFmod::Sound::DecodeSample(bank, 0);
     if (pcm.size() != 256) throw std::runtime_error("FADPCM frame count mismatch");
     assertNear(pcm[0], 92.0f / 32768.0f, 1e-6f, "FADPCM[0]");
     assertNear(pcm[1], 70.0f / 32768.0f, 1e-6f, "FADPCM[1]");
+    assertNear(pcm[31], 4.0f / 32768.0f, 1e-6f, "FADPCM[31]");
+    assertNear(pcm[32], 8195.0f / 32768.0f, 1e-6f, "FADPCM shift 13");
+    assertNear(pcm[33], 7682.0f / 32768.0f, 1e-6f, "FADPCM coefficient index 8");
 }
 
 void checkFsb5Writers() {
