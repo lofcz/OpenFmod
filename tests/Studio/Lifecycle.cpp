@@ -1,0 +1,119 @@
+#include "OpenFmod/Audio/PcmSource.hpp"
+#include "OpenFmod/Studio/Playback/Sound.hpp"
+#include "OpenFmod/Studio/Runtime/Event.hpp"
+#include "OpenFmod/Studio/Runtime/State.hpp"
+#include "OpenFmod/Studio/Runtime/System.hpp"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <vector>
+namespace {
+using namespace OpenFmod;
+using namespace OpenFmod::Studio;
+const Bank::Guid masterBus{2}, eventBus{3}, toneInstrument{4}, eventId{5}, timelineId{6};
+void require(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+Instrument tone(const Bank::Guid& id, const char* name) {
+    Instrument result;
+    result.Definition.Id = id;
+    result.Definition.Source = ProgrammerInstrument{name};
+    result.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+    result.Settings.Routing.Bus = eventBus;
+    result.Settings.MaximumInstances = 4;
+    return result;
+}
+// One event on its own bus. One frame at 1000 Hz lasts 48 timeline ticks.
+Project makeProject(bool timeline) {
+    Project project{};
+    project.Id = {1};
+    auto& root = project.Buses[masterBus];
+    root.Id = masterBus;
+    root.Kind = BusKind::Master;
+    root.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+    auto& bus = project.Buses[eventBus];
+    bus.Id = eventBus;
+    bus.Kind = BusKind::Group;
+    bus.Routing.Bus = masterBus;
+    bus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+    project.Instruments[toneInstrument] = tone(toneInstrument, "tone");
+    auto& event = project.Events[eventId].Definition;
+    event.Id = eventId;
+    event.InputBus = masterBus;
+    event.MasterBus = eventBus;
+    event.MaximumInstances = 4;
+    event.Flags = 0x1800;
+    if (timeline) {
+        event.Timeline = timelineId;
+        project.Timelines[timelineId].Definition.Id = timelineId;
+    } else event.Instruments = {toneInstrument};
+    return project;
+}
+void addFade(Project& project, float milliseconds) {
+    const Bank::Guid modulator{20};
+    Envelope fade{};
+    fade.Final = -80;
+    fade.ReleaseMilliseconds = milliseconds;
+    project.Modulators[modulator].Definition = {modulator, eventBus, 0, 0, fade};
+    Property volume{};
+    volume.Id = 0;
+    volume.Modulators = {modulator};
+    project.Buses.at(eventBus).Properties.emplace(0, volume);
+}
+ProgrammerSoundFactory constant(std::uint64_t frames) {
+    return [frames](const std::string&) {
+        auto pcm = std::make_shared<Audio::PcmData>();
+        pcm->Layout = {1000, 2, frames};
+        pcm->Samples.assign(static_cast<std::size_t>(frames * 2), 1.f);
+        return std::make_unique<Audio::PcmSource>(pcm);
+    };
+}
+float render(System& system, std::size_t frames) {
+    std::vector<float> output(frames * 2);
+    system.Render(output.data(), frames);
+    float peak = 0;
+    for (const auto value : output) peak = std::max(peak, std::abs(value));
+    return peak;
+}
+void checkStopDropsSeek() {
+    auto project = makeProject(false);
+    addFade(project, 400);
+    project.Events.at(eventId).Definition.SchedulingMode = 1;
+    System system(1000);
+    system.SetMixBlock(20); // A seek waits 40 frames.
+    system.LoadBank(project);
+    system.SetProgrammerSoundFactory(constant(5000));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 100);
+    event->Seek(0);
+    event->Stop(false);
+    render(system, 100);
+    require(event->GetState() == PlaybackState::Stopping, "A seek under way revived a stopped event");
+    render(system, 400);
+    require(!event->IsPlaying(), "A seek under way kept a stopped event from ending");
+
+    project.Events.at(eventId).Definition.SchedulingMode = 0;
+    System direct(1000);
+    direct.SetMixBlock(0);
+    direct.LoadBank(project);
+    direct.SetProgrammerSoundFactory(constant(5000));
+    event = direct.CreateInstance(eventId);
+    event->Start();
+    render(direct, 100);
+    event->Stop(false);
+    event->Seek(0);
+    require(event->GetState() == PlaybackState::Stopping, "A seek revived a stopping event");
+    render(direct, 500);
+    require(!event->IsPlaying(), "A seek kept a stopping event from ending");
+}
+}
+void CheckLifecycle() {
+    std::string failures;
+    for (const auto run : {checkStopDropsSeek}) {
+        try { run(); }
+        catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
+    }
+    if (!failures.empty()) throw std::runtime_error(failures);
+}

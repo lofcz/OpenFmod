@@ -34,6 +34,7 @@ void CheckStreamPool();
 void CheckVersions();
 void CheckScatter();
 void CheckBankTools();
+void CheckLifecycle();
 namespace {
 bool failed = false;
 // Run every check, so that one failure does not hide the ones after it.
@@ -90,6 +91,7 @@ int main() {
     check("MultiPlayback", CheckMultiPlayback);
     check("PlaybackCommands", CheckPlaybackCommands);
     check("TimelineScan", CheckTimelineScan);
+    check("Lifecycle", CheckLifecycle);
     check("BankTools", CheckBankTools);
     check("Container", checkContainer);
     return failed;

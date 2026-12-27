@@ -232,6 +232,7 @@ void EventState::freeze() {
 void EventState::Stop(bool immediate) {
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     holdChanges.clear();
+    jump.reset();
     holding = heldFrozen = busFrozen = false;
     if (immediate) parentFrozen = false;
     freeze();

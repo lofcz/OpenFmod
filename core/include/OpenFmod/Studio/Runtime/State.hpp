@@ -22,8 +22,7 @@ public:
     void Hold(bool value);
     std::uint32_t GetPosition() const { return holding ? heldPosition : Position; }
     std::vector<TimelineMarkerEvent> ConsumeMarkers();
-    std::size_t BufferedSpanCount() const { return spans.size(); }
-    void SetVirtual(bool value);
+    std::size_t BufferedSpanCount() const { return spans.size(); }    void SetVirtual(bool value);
     void Seek(std::uint32_t ticks);
     bool Virtual{};
     void End(bool cutOff);

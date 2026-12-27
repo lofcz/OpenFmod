@@ -13,7 +13,8 @@ void EventInstance::Start(const SoundStart& position) {
     state->Context->Retain(shared_from_this());
 }
 void EventInstance::Seek(std::uint32_t ticks) {
-    if (IsPlaying()) state->Seek(ticks);
+    // Only a start brings a stopping event back.
+    if (IsPlaying() && state->State != PlaybackState::Stopping) state->Seek(ticks);
 }
 void EventInstance::SetPaused(bool paused) { state->Hold(paused); }
 void EventInstance::Stop(bool immediate) { state->Stop(immediate); }

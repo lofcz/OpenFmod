@@ -8,6 +8,7 @@ target_sources(OpenFmodChecks PRIVATE Studio/PropertySet.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/Panner.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/Oscillator.cpp)
 target_sources(OpenFmodChecks PRIVATE Studio/StreamPool.cpp)
+target_sources(OpenFmodChecks PRIVATE Studio/Lifecycle.cpp)
 set_target_properties(OpenFmodChecks PROPERTIES CXX_EXTENSIONS OFF)
 if(NOT MSVC)
     # Checks repeat the mixer's formulas and compare exactly: round alike.
