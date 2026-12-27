@@ -72,6 +72,23 @@ void checkSignal(int channels, float quality) {
     if (Sound::Vorbis::Decode(sample, restored) != decoded || cache->Reads != 2 || cache->Writes != 1) {
         throw std::runtime_error("Cached Vorbis headers changed decoding");
     }
+    {
+        struct FailingCache final : Sound::Vorbis::ISetupCache {
+            unsigned Writes = 0;
+            std::shared_ptr<const Sound::Vorbis::Headers> Read(std::uint32_t, std::uint32_t, std::uint32_t) override { return {}; }
+            void Write(std::uint32_t, std::uint32_t, std::uint32_t, const Sound::Vorbis::Headers&) override {
+                if (!Writes++) throw std::runtime_error("Transient cache failure");
+            }
+        };
+        auto failing = std::make_shared<FailingCache>();
+        Sound::Vorbis::SetupRegistry retried;
+        retried.SetCache(failing);
+        bool failed = false;
+        try { retried.Resolve(sample.Rate, sample.Channels, *sample.VorbisSetup); }
+        catch (const std::runtime_error&) { failed = true; }
+        for (int attempt = 0; attempt < 2; ++attempt) retried.Resolve(sample.Rate, sample.Channels, *sample.VorbisSetup);
+        if (!failed || failing->Writes != 2) throw std::runtime_error("Failed Vorbis cache write was not retried once");
+    }
     auto invalid = std::make_shared<Sound::Vorbis::Headers>(*cache->Value);
     invalid->Packets[2].back() ^= 1;
     cache->Value = invalid;

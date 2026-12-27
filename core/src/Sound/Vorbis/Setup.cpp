@@ -48,7 +48,11 @@ void SetupRegistry::SetCache(std::shared_ptr<ISetupCache> cache) {
     this->cache = std::move(cache);
 }
 std::shared_ptr<const Headers> SetupRegistry::publish(const std::array<std::uint32_t, 3>& key, std::shared_ptr<const Headers> value) {
-    if (cache && published.insert(key).second) cache->Write(key[0], key[1], key[2], *value);
+    // Mark the entry only after the write, so that a failed one is retried.
+    if (cache && !published.count(key)) {
+        cache->Write(key[0], key[1], key[2], *value);
+        published.insert(key);
+    }
     return value;
 }
 std::shared_ptr<const Headers> SetupRegistry::Resolve(std::uint32_t rate, std::uint32_t channels, std::uint32_t expected) {
