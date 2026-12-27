@@ -41,6 +41,7 @@ void appendGuids(std::string& out, const std::vector<Guid>& ids) {
         appendCompact(out, 0);
         return;
     }
+    if (ids.size() > 0x3FFFFFFFu) throw FormatError("GUID list exceeds compact integer limit");
     appendCompact(out, (static_cast<std::uint32_t>(ids.size()) << 1) | 1u);
     appendU(out, 16, 2);
     for (const auto& id : ids) appendGuid(out, id);
@@ -103,7 +104,7 @@ std::string buildMasterBus(const Guid& id, const Guid& parent = {}) {
     appendF(values, 0.0f);
     appendF(values, 0.0f);
     appendCompact(values, 0);
-    appendU(values, 32, 4);          // MaximumInstances
+    appendU(values, 0x7FFFFFFFu, 4); // MaximumInstances
     appendU(values, 0, 4);           // StealingMode
     appendCompact(values, 0);        // PreEffects layouts = []
     appendCompact(values, 0);        // PostEffects layouts = []
@@ -154,6 +155,9 @@ std::string buildWaveInstrument(const Guid& id, const Guid& waveId, const Guid& 
 std::string buildMultiInstrument(const Guid& id, const std::vector<Guid>& children, const Guid& owner,
                                  const Guid& targetBus, std::int32_t loopCount,
                                  float volumeDb, float pitchSemi) {
+    if (children.size() > 0x3FFFFFFFu) {
+        throw FormatError("Multi-instrument playlist exceeds compact integer limit");
+    }
     std::string muib;
     appendGuid(muib, id);
 
@@ -203,6 +207,9 @@ std::string buildEventChunk(const Guid& id, const Guid& inputBus, const Guid& ma
 
 std::string buildCountedList(std::string_view form, const std::vector<std::string>& items) {
     if (items.empty()) return chunk("LIST", form);
+    if (items.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("RIFF counted list exceeds 32-bit element limit");
+    }
     std::string lcnt;
     appendU(lcnt, items.size(), 4);
     std::string body(form);
@@ -214,8 +221,14 @@ std::string buildCountedList(std::string_view form, const std::vector<std::strin
 
 std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const SimpleBankOptions& options) {
     if (events.empty()) throw FormatError("WriteSimpleBank requires at least one event");
+    if (events.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("WriteSimpleBank event count exceeds 32-bit limit");
+    }
     if (options.Version < 139 || options.Version > 143) {
         throw FormatError("WriteSimpleBank requires FEV version in [139, 143]");
+    }
+    if (options.MasterBusId && *options.MasterBusId == Guid{}) {
+        throw FormatError("MasterBusId cannot be all zeroes");
     }
 
     std::unordered_set<std::string> seenPaths;
@@ -225,6 +238,12 @@ std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const Si
         if (ev.Path.empty()) throw FormatError("Event path cannot be empty");
         if (!seenPaths.insert(ev.Path).second) throw FormatError("Duplicate event path: " + ev.Path);
         if (ev.Samples.empty()) throw FormatError("Event has no audio samples: " + ev.Path);
+        if (ev.Samples.size() > 0x3FFFFFFFu) {
+            throw FormatError("Event sample count exceeds playlist limit: " + ev.Path);
+        }
+        if (ev.Samples.size() > std::numeric_limits<std::uint32_t>::max() - allSamples.size()) {
+            throw FormatError("WriteSimpleBank total sample count exceeds 32-bit limit");
+        }
         seedMaterial.append(ev.Path);
         seedMaterial.push_back('|');
         for (const auto& s : ev.Samples) allSamples.push_back(s);
@@ -252,7 +271,9 @@ std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const Si
         bankId = makeDeterministicGuid("bank", 0, seed);
     }
 
-    const Guid projectMasterBus = makeDeterministicGuid("master_bus", 0, seed);
+    const Guid projectMasterBus = options.MasterBusId
+        ? *options.MasterBusId
+        : makeDeterministicGuid("master_bus", 0, seed);
 
     std::vector<std::string> masterBusChunks;
     masterBusChunks.push_back(buildMasterBus(projectMasterBus));
@@ -262,13 +283,16 @@ std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const Si
     std::vector<std::string> muisChunks;
     std::vector<std::string> eventChunks;
     std::vector<CatalogEntry> catalogEntries;
-    catalogEntries.push_back(CatalogEntry{projectMasterBus, "bus:/"});
+    if (options.IncludeMasterBusPath) {
+        catalogEntries.push_back(CatalogEntry{projectMasterBus, "bus:/"});
+    }
 
     std::uint32_t sampleIndex = 0;
-    for (std::uint32_t evIdx = 0; evIdx < events.size(); ++evIdx) {
+    for (std::size_t evIdx = 0; evIdx < events.size(); ++evIdx) {
+        const auto evIndex = static_cast<std::uint32_t>(evIdx);
         const auto& ev = events[evIdx];
-        const Guid evId = makeDeterministicGuid("event", evIdx, seed);
-        const Guid evMasterBus = makeDeterministicGuid("event_master_bus", evIdx, seed);
+        const Guid evId = makeDeterministicGuid("event", evIndex, seed);
+        const Guid evMasterBus = makeDeterministicGuid("event_master_bus", evIndex, seed);
         masterBusChunks.push_back(buildMasterBus(evMasterBus));
         catalogEntries.push_back(CatalogEntry{evId, ev.Path});
 
@@ -291,7 +315,7 @@ std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const Si
             eventChunks.push_back(buildEventChunk(evId, projectMasterBus, evMasterBus, {instId}));
             ++sampleIndex;
         } else {
-            const Guid multiId = makeDeterministicGuid("muis", evIdx, seed);
+            const Guid multiId = makeDeterministicGuid("muis", evIndex, seed);
             std::vector<Guid> childInsts;
             childInsts.reserve(ev.Samples.size());
             for (std::size_t k = 0; k < ev.Samples.size(); ++k) {

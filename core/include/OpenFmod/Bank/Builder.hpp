@@ -4,6 +4,7 @@
 #include "OpenFmod/Sound/Bank.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 namespace OpenFmod::Bank {
@@ -20,6 +21,8 @@ struct SimpleBankOptions {
     Sound::CodecId Codec = Sound::CodecId::Vorbis; // Vorbis, Pcm16, or PcmFloat
     int VorbisQuality = 30; // [-10, 100] when Codec == Vorbis
     std::uint32_t Version = 143; // FEV version (139..143)
+    std::optional<Guid> MasterBusId{}; // unset => derived deterministically from content
+    bool IncludeMasterBusPath{true}; // false => omit "bus:/" from STDT catalog
 };
 
 // Build a standalone, self-contained FEV `.bank` (FMT, BNKI, SNDH, STDT catalog,

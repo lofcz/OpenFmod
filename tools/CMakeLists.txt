@@ -1,3 +1,8 @@
 add_executable(openfmod-bank openfmod-bank/main.cpp)
 target_link_libraries(openfmod-bank PRIVATE OpenFmod::OpenFmod)
 set_target_properties(openfmod-bank PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(openfmod-bank PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(openfmod-bank PRIVATE -Wall -Wextra -Wpedantic -pedantic-errors)
+endif()

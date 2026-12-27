@@ -9,6 +9,7 @@
 #include "OpenFmod/Sound/Decode.hpp"
 #include "OpenFmod/Sound/Vorbis/Setup.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
+#include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Runtime/Context.hpp"
 #include "OpenFmod/Studio/Runtime/Event.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
@@ -23,48 +24,76 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <locale>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace {
 namespace fs = std::filesystem;
 
+fs::path utf8Path(std::string_view text) {
+#if defined(__cpp_char8_t)
+    return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+#else
+    return fs::u8path(text.begin(), text.end());
+#endif
+}
+
+std::string pathToUtf8(const fs::path& path) {
+#if defined(__cpp_char8_t)
+    const auto encoded = path.u8string();
+    return std::string(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+#else
+    return path.u8string();
+#endif
+}
+
 std::string readFile(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("Cannot open file for reading: " + path.string());
+    if (!in) throw std::runtime_error("Cannot open file for reading: " + pathToUtf8(path));
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
 void writeFile(const fs::path& path, std::string_view bytes) {
+    if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
+        throw std::runtime_error("File exceeds maximum writable size: " + pathToUtf8(path));
+    }
     if (path.has_parent_path()) fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("Cannot open file for writing: " + path.string());
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!out) throw std::runtime_error("Failed writing file: " + path.string());
+    if (!out) throw std::runtime_error("Cannot open file for writing: " + pathToUtf8(path));
+    if (!bytes.empty()) {
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    if (!out) throw std::runtime_error("Failed writing file: " + pathToUtf8(path));
 }
 
 std::string jsonEscape(std::string_view text) {
+    static constexpr char kHexDigits[] = "0123456789abcdef";
     std::string out;
     out.reserve(text.size() + 2);
     out.push_back('"');
-    for (unsigned char ch : text) {
+    for (char raw : text) {
+        const auto ch = static_cast<unsigned char>(raw);
         switch (ch) {
         case '"': out.append("\\\""); break;
         case '\\': out.append("\\\\"); break;
+        case '\b': out.append("\\b"); break;
+        case '\f': out.append("\\f"); break;
         case '\n': out.append("\\n"); break;
         case '\r': out.append("\\r"); break;
         case '\t': out.append("\\t"); break;
         default:
-            if (ch < 0x20u) {
-                std::ostringstream hex;
-                hex << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(ch);
-                out.append(hex.str());
+            if (static_cast<unsigned int>(ch) < 0x20u) {
+                out.append("\\u00");
+                out.push_back(kHexDigits[(static_cast<unsigned int>(ch) >> 4u) & 0x0Fu]);
+                out.push_back(kHexDigits[static_cast<unsigned int>(ch) & 0x0Fu]);
             } else {
-                out.push_back(static_cast<char>(ch));
+                out.push_back(raw);
             }
             break;
         }
@@ -73,99 +102,293 @@ std::string jsonEscape(std::string_view text) {
     return out;
 }
 
+void appendJsonDouble(std::ostringstream& out, double value) {
+    if (std::isfinite(value)) {
+        out << value;
+    } else {
+        out << "null";
+    }
+}
+
 std::string sanitizeName(std::string_view name) {
     std::string out;
     out.reserve(name.size());
-    for (unsigned char ch : name) {
-        if (std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.') out.push_back(static_cast<char>(ch));
+    for (char raw : name) {
+        const auto ch = static_cast<unsigned char>(raw);
+        const bool isAsciiAlnum = (ch >= '0' && ch <= '9')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= 'a' && ch <= 'z');
+        if (isAsciiAlnum || ch == '_' || ch == '-' || ch == '.') out.push_back(raw);
         else if (ch == ' ' || ch == '/' || ch == '\\') out.push_back('_');
     }
     if (out.empty()) out = "sample";
     return out;
 }
 
+std::string_view requireOptionValue(int argc, char** argv, int& i, std::string_view option) {
+    if (i + 1 >= argc) {
+        throw std::runtime_error("Missing value for option: " + std::string(option));
+    }
+    return argv[++i];
+}
+
+template <typename T>
+T parseStrictUnsigned(std::string_view text, const char* label) {
+    if (text.empty()) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": empty value");
+    }
+    T value = 0;
+    constexpr T kMaxVal = std::numeric_limits<T>::max();
+    for (char ch : text) {
+        if (ch < '0' || ch > '9') {
+            throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+        }
+        const T digit = static_cast<T>(ch - '0');
+        if (value > (kMaxVal - digit) / static_cast<T>(10)) {
+            throw std::runtime_error(std::string("Out-of-range ") + label + ": " + std::string(text));
+        }
+        value = static_cast<T>(value * static_cast<T>(10) + digit);
+    }
+    return value;
+}
+
+int parseStrictInt(std::string_view text, const char* label) {
+    if (text.empty()) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": empty value");
+    }
+    std::size_t idx = 0;
+    bool negative = false;
+    if (text[0] == '-') {
+        negative = true;
+        idx = 1;
+    } else if (text[0] == '+') {
+        idx = 1;
+    }
+    if (idx >= text.size()) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+    }
+    const std::uint64_t limit = negative
+        ? (static_cast<std::uint64_t>(std::numeric_limits<int>::max()) + 1u)
+        : static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+    std::uint64_t acc = 0;
+    for (; idx < text.size(); ++idx) {
+        const char ch = text[idx];
+        if (ch < '0' || ch > '9') {
+            throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+        }
+        const auto digit = static_cast<std::uint64_t>(ch - '0');
+        if (acc > (limit - digit) / 10u) {
+            throw std::runtime_error(std::string("Out-of-range ") + label + ": " + std::string(text));
+        }
+        acc = acc * 10u + digit;
+    }
+    if (negative) {
+        if (acc == static_cast<std::uint64_t>(std::numeric_limits<int>::max()) + 1u) {
+            return std::numeric_limits<int>::min();
+        }
+        return -static_cast<int>(acc);
+    }
+    return static_cast<int>(acc);
+}
+
+double parseStrictDouble(std::string_view text, const char* label) {
+    if (text.empty()
+        || std::isspace(static_cast<unsigned char>(text.front())) != 0
+        || text.find_first_of("xX") != std::string_view::npos) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+    }
+    std::istringstream iss{std::string(text)};
+    iss.imbue(std::locale::classic());
+    double value = 0.0;
+    iss >> std::noskipws >> value;
+    if (!iss || iss.peek() != std::char_traits<char>::eof() || !std::isfinite(value)) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+    }
+    return value;
+}
+
+float parseStrictFloat(std::string_view text, const char* label) {
+    const double d = parseStrictDouble(text, label);
+    if (std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
+        throw std::runtime_error(std::string("Out-of-range ") + label + ": " + std::string(text));
+    }
+    const auto f = static_cast<float>(d);
+    if (!std::isfinite(f)) {
+        throw std::runtime_error(std::string("Invalid ") + label + ": " + std::string(text));
+    }
+    return f;
+}
+
+int jsonNumberToInt(double v, const char* field) {
+    if (!std::isfinite(v) || std::trunc(v) != v
+        || v < static_cast<double>(std::numeric_limits<int>::min())
+        || v > static_cast<double>(std::numeric_limits<int>::max())) {
+        throw OpenFmod::FormatError(std::string("JSON field '") + field + "' must be a 32-bit signed integer");
+    }
+    return static_cast<int>(v);
+}
+
+std::uint32_t jsonNumberToU32(double v, const char* field) {
+    if (!std::isfinite(v) || std::trunc(v) != v
+        || v < 0.0
+        || v > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+        throw OpenFmod::FormatError(std::string("JSON field '") + field + "' must be a 32-bit unsigned integer");
+    }
+    return static_cast<std::uint32_t>(v);
+}
+
+float jsonNumberToFloat(double v, const char* field) {
+    if (!std::isfinite(v) || std::fabs(v) > static_cast<double>(std::numeric_limits<float>::max())) {
+        throw OpenFmod::FormatError(std::string("JSON field '") + field + "' is out of float range");
+    }
+    const auto f = static_cast<float>(v);
+    if (!std::isfinite(f)) {
+        throw OpenFmod::FormatError(std::string("JSON field '") + field + "' is not finite");
+    }
+    return f;
+}
+
 void appendU16Le(std::string& out, std::uint16_t v) {
     out.push_back(static_cast<char>(v & 0xFFu));
-    out.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 8u) & 0xFFu));
 }
 
 void appendU32Le(std::string& out, std::uint32_t v) {
     out.push_back(static_cast<char>(v & 0xFFu));
-    out.push_back(static_cast<char>((v >> 8) & 0xFFu));
-    out.push_back(static_cast<char>((v >> 16) & 0xFFu));
-    out.push_back(static_cast<char>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 8u) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 16u) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 24u) & 0xFFu));
+}
+
+struct WavLayout {
+    std::uint32_t DataBytes{};
+    std::uint32_t ByteRate{};
+    std::uint16_t BlockAlign{};
+};
+
+WavLayout validateWavLayout(std::size_t sampleCount, std::uint32_t rate,
+                            std::uint32_t channels, std::uint32_t bytesPerSample) {
+    if (channels == 0 || rate == 0) {
+        throw std::runtime_error("WAV sample rate and channel count must be positive");
+    }
+    if (channels > static_cast<std::uint32_t>(std::numeric_limits<std::uint16_t>::max()) / bytesPerSample) {
+        throw std::runtime_error("WAV channel count overflows block alignment");
+    }
+    const auto blockAlign = static_cast<std::uint16_t>(channels * bytesPerSample);
+    if (rate > std::numeric_limits<std::uint32_t>::max() / static_cast<std::uint32_t>(blockAlign)) {
+        throw std::runtime_error("WAV byte rate overflows 32-bit header field");
+    }
+    const std::uint32_t byteRate = rate * static_cast<std::uint32_t>(blockAlign);
+    const std::size_t maxDataBytes = std::min<std::size_t>(
+        static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max() - 36u),
+        std::numeric_limits<std::size_t>::max() - 44u);
+    if (sampleCount > maxDataBytes / static_cast<std::size_t>(bytesPerSample)) {
+        throw std::runtime_error("WAV data size exceeds 4 GiB RIFF limit");
+    }
+    const auto dataBytes = static_cast<std::uint32_t>(sampleCount * static_cast<std::size_t>(bytesPerSample));
+    return WavLayout{dataBytes, byteRate, blockAlign};
 }
 
 std::vector<float> resampleLinear(const std::vector<float>& input, std::uint32_t channels,
                                   std::uint32_t srcRate, std::uint32_t dstRate) {
+    if (channels == 0 || srcRate == 0 || dstRate == 0) {
+        throw std::runtime_error("Resampler requires positive channel count, source rate, and target rate");
+    }
     if (srcRate == dstRate || input.empty()) return input;
-    const std::size_t srcFrames = input.size() / channels;
+    const auto chCount = static_cast<std::size_t>(channels);
+    const std::size_t srcFrames = input.size() / chCount;
     if (srcFrames == 0) return {};
-    const std::size_t dstFrames = std::max<std::size_t>(
-        1, static_cast<std::size_t>(std::llround(static_cast<double>(srcFrames) * dstRate / srcRate)));
-    std::vector<float> out(dstFrames * channels);
+
+    const double exactDst = (static_cast<double>(srcFrames) * static_cast<double>(dstRate))
+        / static_cast<double>(srcRate);
+    if (!std::isfinite(exactDst) || exactDst < 0.0) {
+        throw std::runtime_error("Resampled output frame count is invalid");
+    }
+    const std::size_t maxTotalSamples = std::min<std::size_t>(
+        std::numeric_limits<std::size_t>::max() / sizeof(float),
+        std::vector<float>().max_size());
+    const std::size_t maxDstFrames = maxTotalSamples / chCount;
+    const double roundedDst = std::round(exactDst);
+    if (!std::isfinite(roundedDst) || roundedDst < 0.0
+        || roundedDst > static_cast<double>(maxDstFrames)) {
+        throw std::runtime_error("Resampled output frame count exceeds maximum supported size");
+    }
+    const std::size_t dstFrames = std::max<std::size_t>(1u, static_cast<std::size_t>(roundedDst));
+    if (dstFrames > maxDstFrames || dstFrames > std::numeric_limits<std::size_t>::max() / chCount) {
+        throw std::runtime_error("Resampled output size overflows buffer capacity");
+    }
+
+    std::vector<float> out(dstFrames * chCount);
     const double step = static_cast<double>(srcRate) / static_cast<double>(dstRate);
+    const double maxPos = static_cast<double>(srcFrames - 1u);
     for (std::size_t frame = 0; frame < dstFrames; ++frame) {
-        const double pos = frame * step;
-        const std::size_t i0 = std::min(static_cast<std::size_t>(pos), srcFrames - 1);
-        const std::size_t i1 = std::min(i0 + 1, srcFrames - 1);
-        const float frac = static_cast<float>(pos - static_cast<double>(i0));
-        for (std::size_t ch = 0; ch < channels; ++ch) {
-            const float a = input[i0 * channels + ch];
-            const float b = input[i1 * channels + ch];
-            out[frame * channels + ch] = a + (b - a) * frac;
+        const double pos = static_cast<double>(frame) * step;
+        std::size_t i0 = 0;
+        std::size_t i1 = 0;
+        float frac = 0.0f;
+        if (pos >= maxPos) {
+            i0 = srcFrames - 1u;
+            i1 = srcFrames - 1u;
+            frac = 0.0f;
+        } else {
+            i0 = static_cast<std::size_t>(pos);
+            i1 = std::min(i0 + 1u, srcFrames - 1u);
+            frac = static_cast<float>(pos - static_cast<double>(i0));
+        }
+        for (std::size_t ch = 0; ch < chCount; ++ch) {
+            const float a = input[i0 * chCount + ch];
+            const float b = input[i1 * chCount + ch];
+            out[frame * chCount + ch] = a + (b - a) * frac;
         }
     }
     return out;
 }
 
 std::string encodeWavPcm16(const std::vector<float>& samples, std::uint32_t rate, std::uint32_t channels) {
-    const std::uint32_t dataBytes = static_cast<std::uint32_t>(samples.size() * 2);
-    const std::uint32_t byteRate = rate * channels * 2;
-    const std::uint16_t blockAlign = static_cast<std::uint16_t>(channels * 2);
+    const WavLayout layout = validateWavLayout(samples.size(), rate, channels, 2u);
     std::string out;
-    out.reserve(44 + dataBytes);
+    out.reserve(44u + static_cast<std::size_t>(layout.DataBytes));
     out.append("RIFF", 4);
-    appendU32Le(out, 36 + dataBytes);
+    appendU32Le(out, 36u + layout.DataBytes);
     out.append("WAVE", 4);
     out.append("fmt ", 4);
-    appendU32Le(out, 16);
-    appendU16Le(out, 1); // PCM
+    appendU32Le(out, 16u);
+    appendU16Le(out, 1u); // PCM
     appendU16Le(out, static_cast<std::uint16_t>(channels));
     appendU32Le(out, rate);
-    appendU32Le(out, byteRate);
-    appendU16Le(out, blockAlign);
-    appendU16Le(out, 16);
+    appendU32Le(out, layout.ByteRate);
+    appendU16Le(out, layout.BlockAlign);
+    appendU16Le(out, 16u);
     out.append("data", 4);
-    appendU32Le(out, dataBytes);
+    appendU32Le(out, layout.DataBytes);
     for (float v : samples) {
         const float clamped = std::clamp(std::isfinite(v) ? v : 0.0f, -1.0f, 1.0f);
         const long rounded = std::lround(static_cast<double>(clamped) * 32767.0);
         const auto s16 = static_cast<std::int16_t>(std::clamp<long>(rounded, -32768L, 32767L));
-        appendU16Le(out, static_cast<std::uint16_t>(s16));
+        std::uint16_t u16 = 0;
+        std::memcpy(&u16, &s16, sizeof(u16));
+        appendU16Le(out, u16);
     }
     return out;
 }
 
 std::string encodeWavFloat32(const std::vector<float>& samples, std::uint32_t rate, std::uint32_t channels) {
-    const std::uint32_t dataBytes = static_cast<std::uint32_t>(samples.size() * 4);
-    const std::uint32_t byteRate = rate * channels * 4;
-    const std::uint16_t blockAlign = static_cast<std::uint16_t>(channels * 4);
+    const WavLayout layout = validateWavLayout(samples.size(), rate, channels, 4u);
     std::string out;
-    out.reserve(44 + dataBytes);
+    out.reserve(44u + static_cast<std::size_t>(layout.DataBytes));
     out.append("RIFF", 4);
-    appendU32Le(out, 36 + dataBytes);
+    appendU32Le(out, 36u + layout.DataBytes);
     out.append("WAVE", 4);
     out.append("fmt ", 4);
-    appendU32Le(out, 16);
-    appendU16Le(out, 3); // IEEE float
+    appendU32Le(out, 16u);
+    appendU16Le(out, 3u); // IEEE float
     appendU16Le(out, static_cast<std::uint16_t>(channels));
     appendU32Le(out, rate);
-    appendU32Le(out, byteRate);
-    appendU16Le(out, blockAlign);
-    appendU16Le(out, 32);
+    appendU32Le(out, layout.ByteRate);
+    appendU16Le(out, layout.BlockAlign);
+    appendU16Le(out, 32u);
     out.append("data", 4);
-    appendU32Le(out, dataBytes);
+    appendU32Le(out, layout.DataBytes);
     for (float v : samples) {
         const float safe = std::isfinite(v) ? v : 0.0f;
         std::uint32_t bits = 0;
@@ -178,9 +401,9 @@ std::string encodeWavFloat32(const std::vector<float>& samples, std::uint32_t ra
 OpenFmod::Sound::SampleInput readWav(const fs::path& path) {
     const std::string bytes = readFile(path);
     OpenFmod::Binary::Reader reader(bytes);
-    if (reader.Read(4) != "RIFF") throw OpenFmod::FormatError("Expected RIFF WAV file: " + path.string());
+    if (reader.Read(4) != "RIFF") throw OpenFmod::FormatError("Expected RIFF WAV file: " + pathToUtf8(path));
     static_cast<void>(reader.Unsigned(4));
-    if (reader.Read(4) != "WAVE") throw OpenFmod::FormatError("Expected WAVE header: " + path.string());
+    if (reader.Read(4) != "WAVE") throw OpenFmod::FormatError("Expected WAVE header: " + pathToUtf8(path));
 
     std::uint16_t audioFormat = 0;
     std::uint16_t channels = 0;
@@ -194,8 +417,8 @@ OpenFmod::Sound::SampleInput readWav(const fs::path& path) {
         const auto id = reader.Read(4);
         const auto size = static_cast<std::size_t>(reader.Unsigned(4));
         const auto payload = reader.Read(size);
-        if (size & 1u) {
-            if (reader.Remaining()) static_cast<void>(reader.Read(1));
+        if ((size & 1u) != 0u) {
+            if (reader.Remaining() > 0) static_cast<void>(reader.Read(1));
         }
         if (id == "fmt ") {
             OpenFmod::Binary::Reader fmt(payload);
@@ -205,11 +428,27 @@ OpenFmod::Sound::SampleInput readWav(const fs::path& path) {
             static_cast<void>(fmt.Unsigned(4)); // byteRate
             static_cast<void>(fmt.Unsigned(2)); // blockAlign
             bitsPerSample = static_cast<std::uint16_t>(fmt.Unsigned(2));
-            if (audioFormat == 0xFFFE && fmt.Remaining() >= 24) {
-                static_cast<void>(fmt.Unsigned(2)); // cbSize
+            if (audioFormat == 0xFFFEu) {
+                if (fmt.Remaining() < 24) {
+                    throw OpenFmod::FormatError("Truncated WAVE_FORMAT_EXTENSIBLE fmt chunk: " + pathToUtf8(path));
+                }
+                const auto cbSize = static_cast<std::uint16_t>(fmt.Unsigned(2));
+                if (cbSize < 22u || fmt.Remaining() < 22) {
+                    throw OpenFmod::FormatError("Invalid WAVE_FORMAT_EXTENSIBLE cbSize in " + pathToUtf8(path));
+                }
                 static_cast<void>(fmt.Unsigned(2)); // validBitsPerSample
                 static_cast<void>(fmt.Unsigned(4)); // channelMask
                 audioFormat = static_cast<std::uint16_t>(fmt.Unsigned(2)); // subformat low 16 bits
+                const std::string_view guidTail = fmt.Read(14);
+                static constexpr unsigned char kSubFormatGuidTail[14] = {
+                    0x00u, 0x00u,
+                    0x00u, 0x00u,
+                    0x10u, 0x00u,
+                    0x80u, 0x00u, 0x00u, 0xAAu, 0x00u, 0x38u, 0x9Bu, 0x71u
+                };
+                if (std::memcmp(guidTail.data(), kSubFormatGuidTail, sizeof(kSubFormatGuidTail)) != 0) {
+                    throw OpenFmod::FormatError("Unsupported WAVE_FORMAT_EXTENSIBLE SubFormat GUID in " + pathToUtf8(path));
+                }
             }
             haveFmt = true;
         } else if (id == "data") {
@@ -219,67 +458,78 @@ OpenFmod::Sound::SampleInput readWav(const fs::path& path) {
     }
 
     if (!haveFmt || !haveData || !channels || !sampleRate) {
-        throw OpenFmod::FormatError("Incomplete WAV file: " + path.string());
+        throw OpenFmod::FormatError("Incomplete WAV file: " + pathToUtf8(path));
     }
 
     OpenFmod::Sound::SampleInput result;
-    result.Name = path.stem().string();
+    result.Name = pathToUtf8(path.stem());
     result.Rate = sampleRate;
     result.Channels = channels;
 
     const auto* src = reinterpret_cast<const unsigned char*>(dataChunk.data());
-    if (audioFormat == 1 && bitsPerSample == 8) {
+    if (audioFormat == 1u && bitsPerSample == 8u) {
         result.Samples.resize(dataChunk.size());
         for (std::size_t i = 0; i < dataChunk.size(); ++i) {
-            result.Samples[i] = (static_cast<int>(src[i]) - 128) / 128.0f;
+            result.Samples[i] = static_cast<float>(static_cast<int>(src[i]) - 128) / 128.0f;
         }
-    } else if (audioFormat == 1 && bitsPerSample == 16) {
-        const std::size_t n = dataChunk.size() / 2;
+    } else if (audioFormat == 1u && bitsPerSample == 16u) {
+        const std::size_t n = dataChunk.size() / 2u;
         result.Samples.resize(n);
         for (std::size_t i = 0; i < n; ++i) {
-            const auto s = static_cast<std::int16_t>(
-                static_cast<std::uint16_t>(src[i * 2]) | (static_cast<std::uint16_t>(src[i * 2 + 1]) << 8));
+            const auto u = static_cast<std::uint16_t>(
+                static_cast<std::uint32_t>(src[i * 2u])
+                | (static_cast<std::uint32_t>(src[i * 2u + 1u]) << 8u));
+            std::int16_t s = 0;
+            std::memcpy(&s, &u, sizeof(s));
             result.Samples[i] = static_cast<float>(s) / 32768.0f;
         }
-    } else if (audioFormat == 1 && bitsPerSample == 24) {
-        const std::size_t n = dataChunk.size() / 3;
+    } else if (audioFormat == 1u && bitsPerSample == 24u) {
+        const std::size_t n = dataChunk.size() / 3u;
         result.Samples.resize(n);
         for (std::size_t i = 0; i < n; ++i) {
-            std::uint32_t v = static_cast<std::uint32_t>(src[i * 3])
-                | (static_cast<std::uint32_t>(src[i * 3 + 1]) << 8)
-                | (static_cast<std::uint32_t>(src[i * 3 + 2]) << 16);
-            if (v & 0x800000u) v |= 0xFF000000u;
-            result.Samples[i] = static_cast<float>(static_cast<std::int32_t>(v)) / 8388608.0f;
+            std::uint32_t v = static_cast<std::uint32_t>(src[i * 3u])
+                | (static_cast<std::uint32_t>(src[i * 3u + 1u]) << 8u)
+                | (static_cast<std::uint32_t>(src[i * 3u + 2u]) << 16u);
+            if ((v & 0x800000u) != 0u) v |= 0xFF000000u;
+            std::int32_t s = 0;
+            std::memcpy(&s, &v, sizeof(s));
+            result.Samples[i] = static_cast<float>(s) / 8388608.0f;
         }
-    } else if (audioFormat == 1 && bitsPerSample == 32) {
-        const std::size_t n = dataChunk.size() / 4;
+    } else if (audioFormat == 1u && bitsPerSample == 32u) {
+        const std::size_t n = dataChunk.size() / 4u;
         result.Samples.resize(n);
         for (std::size_t i = 0; i < n; ++i) {
-            const std::uint32_t u = static_cast<std::uint32_t>(src[i * 4])
-                | (static_cast<std::uint32_t>(src[i * 4 + 1]) << 8)
-                | (static_cast<std::uint32_t>(src[i * 4 + 2]) << 16)
-                | (static_cast<std::uint32_t>(src[i * 4 + 3]) << 24);
-            result.Samples[i] = static_cast<float>(static_cast<double>(static_cast<std::int32_t>(u)) / 2147483648.0);
+            const std::uint32_t u = static_cast<std::uint32_t>(src[i * 4u])
+                | (static_cast<std::uint32_t>(src[i * 4u + 1u]) << 8u)
+                | (static_cast<std::uint32_t>(src[i * 4u + 2u]) << 16u)
+                | (static_cast<std::uint32_t>(src[i * 4u + 3u]) << 24u);
+            std::int32_t s = 0;
+            std::memcpy(&s, &u, sizeof(s));
+            result.Samples[i] = static_cast<float>(static_cast<double>(s) / 2147483648.0);
         }
-    } else if (audioFormat == 3 && bitsPerSample == 32) {
-        const std::size_t n = dataChunk.size() / 4;
+    } else if (audioFormat == 3u && bitsPerSample == 32u) {
+        const std::size_t n = dataChunk.size() / 4u;
         result.Samples.resize(n);
         for (std::size_t i = 0; i < n; ++i) {
-            const std::uint32_t u = static_cast<std::uint32_t>(src[i * 4])
-                | (static_cast<std::uint32_t>(src[i * 4 + 1]) << 8)
-                | (static_cast<std::uint32_t>(src[i * 4 + 2]) << 16)
-                | (static_cast<std::uint32_t>(src[i * 4 + 3]) << 24);
+            const std::uint32_t u = static_cast<std::uint32_t>(src[i * 4u])
+                | (static_cast<std::uint32_t>(src[i * 4u + 1u]) << 8u)
+                | (static_cast<std::uint32_t>(src[i * 4u + 2u]) << 16u)
+                | (static_cast<std::uint32_t>(src[i * 4u + 3u]) << 24u);
             float f = 0.0f;
             std::memcpy(&f, &u, sizeof(f));
+            if (!std::isfinite(f)) {
+                throw OpenFmod::FormatError("Non-finite float sample in WAV file: " + pathToUtf8(path));
+            }
             result.Samples[i] = f;
         }
     } else {
         throw OpenFmod::FormatError("Unsupported WAV format=" + std::to_string(audioFormat)
-            + " bits=" + std::to_string(bitsPerSample) + " in " + path.string());
+            + " bits=" + std::to_string(bitsPerSample) + " in " + pathToUtf8(path));
     }
 
-    const std::size_t frames = result.Samples.size() / channels;
-    result.Samples.resize(frames * channels);
+    const auto chCount = static_cast<std::size_t>(channels);
+    const std::size_t frames = result.Samples.size() / chCount;
+    result.Samples.resize(frames * chCount);
     float peak = 0.0f;
     for (float v : result.Samples) peak = std::max(peak, std::fabs(v));
     result.Peak = peak > 0.0f ? peak : 1.0f;
@@ -298,7 +548,7 @@ void printUsage() {
         << "  openfmod-bank render --bank <b1.bank> [--bank <b2.bank> ...] --event <event:/...|{guid}> --out <out.wav> [--duration 3.0] [--param name=value ...] [--seed 1] [--mix-block 0] [--rate 48000] [--format pcm16|float]\n";
 }
 
-// Minimal strict JSON parser for `pack-strings` and `pack-bank` inputs.
+// Minimal strict RFC 8259 JSON parser for `pack-strings` and `pack-bank` inputs.
 class JsonParser {
 public:
     explicit JsonParser(std::string_view src) : s(src) {}
@@ -321,16 +571,111 @@ public:
     }
 
 private:
+    static constexpr std::size_t kMaxDepth = 128;
+
+    struct DepthGuard {
+        std::size_t& depthRef;
+        explicit DepthGuard(std::size_t& d) : depthRef(d) {
+            if (depthRef >= kMaxDepth) {
+                throw OpenFmod::FormatError("JSON nesting depth exceeds maximum (128)");
+            }
+            ++depthRef;
+        }
+        ~DepthGuard() { --depthRef; }
+    };
+
     std::string_view s;
     std::size_t pos{};
+    std::size_t depth{};
 
     void skipWs() {
-        while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+        while (pos < s.size()) {
+            const char c = s[pos];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') ++pos;
+            else break;
+        }
     }
 
     char peek() const {
         if (pos >= s.size()) throw OpenFmod::FormatError("Unexpected end of JSON");
         return s[pos];
+    }
+
+    std::uint32_t parseHex4() {
+        if (pos + 4 > s.size()) throw OpenFmod::FormatError("Invalid \\u escape");
+        std::uint32_t code = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char h = s[pos++];
+            code <<= 4u;
+            if (h >= '0' && h <= '9') code |= static_cast<std::uint32_t>(h - '0');
+            else if (h >= 'a' && h <= 'f') code |= static_cast<std::uint32_t>(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') code |= static_cast<std::uint32_t>(h - 'A' + 10);
+            else throw OpenFmod::FormatError("Invalid hex in \\u escape");
+        }
+        return code;
+    }
+
+    static void appendUtf8(std::string& out, std::uint32_t code) {
+        if (code < 0x80u) {
+            out.push_back(static_cast<char>(code));
+        } else if (code < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (code >> 6u)));
+            out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+        } else if (code < 0x10000u) {
+            out.push_back(static_cast<char>(0xE0u | (code >> 12u)));
+            out.push_back(static_cast<char>(0x80u | ((code >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+        } else if (code <= 0x10FFFFu) {
+            out.push_back(static_cast<char>(0xF0u | (code >> 18u)));
+            out.push_back(static_cast<char>(0x80u | ((code >> 12u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((code >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+        } else {
+            throw OpenFmod::FormatError("Invalid Unicode scalar value in JSON string");
+        }
+    }
+
+    Value parseNumber() {
+        const std::size_t start = pos;
+        if (pos < s.size() && s[pos] == '-') ++pos;
+        if (pos >= s.size()) throw OpenFmod::FormatError("Invalid JSON number");
+        if (s[pos] == '0') {
+            ++pos;
+            if (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                throw OpenFmod::FormatError("Leading zeros are not allowed in JSON numbers");
+            }
+        } else if (s[pos] >= '1' && s[pos] <= '9') {
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+        } else {
+            throw OpenFmod::FormatError("Invalid JSON number");
+        }
+        if (pos < s.size() && s[pos] == '.') {
+            ++pos;
+            if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+                throw OpenFmod::FormatError("Invalid fractional part in JSON number");
+            }
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+        }
+        if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+            ++pos;
+            if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) ++pos;
+            if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+                throw OpenFmod::FormatError("Invalid exponent in JSON number");
+            }
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+        }
+        const std::string token(s.substr(start, pos - start));
+        std::istringstream iss(token);
+        iss.imbue(std::locale::classic());
+        double num = 0.0;
+        iss >> std::noskipws >> num;
+        if (!iss || iss.peek() != std::char_traits<char>::eof() || !std::isfinite(num)) {
+            throw OpenFmod::FormatError("Invalid or out-of-range JSON number: " + token);
+        }
+        Value v;
+        v.Type = Value::Kind::Number;
+        v.NumVal = num;
+        return v;
     }
 
     Value parseValue() {
@@ -362,21 +707,8 @@ private:
             pos += 4;
             return Value{};
         }
-        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
-            const std::size_t start = pos;
-            while (pos < s.size()) {
-                const char ch = s[pos];
-                if (std::isdigit(static_cast<unsigned char>(ch)) || ch == '-' || ch == '+' || ch == '.'
-                    || ch == 'e' || ch == 'E') {
-                    ++pos;
-                } else {
-                    break;
-                }
-            }
-            Value v;
-            v.Type = Value::Kind::Number;
-            v.NumVal = std::stod(std::string(s.substr(start, pos - start)));
-            return v;
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            return parseNumber();
         }
         throw OpenFmod::FormatError(std::string("Unexpected JSON character: ") + c);
     }
@@ -387,6 +719,9 @@ private:
         std::string out;
         while (pos < s.size()) {
             const char c = s[pos++];
+            if (static_cast<unsigned int>(static_cast<unsigned char>(c)) < 0x20u) {
+                throw OpenFmod::FormatError("Unescaped control character in JSON string");
+            }
             if (c == '"') return out;
             if (c != '\\') {
                 out.push_back(c);
@@ -404,26 +739,22 @@ private:
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
             case 'u': {
-                if (pos + 4 > s.size()) throw OpenFmod::FormatError("Invalid \\u escape");
-                unsigned code = 0;
-                for (int i = 0; i < 4; ++i) {
-                    const char h = s[pos++];
-                    code <<= 4;
-                    if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                    else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                    else throw OpenFmod::FormatError("Invalid hex in \\u escape");
+                std::uint32_t code = parseHex4();
+                if (code >= 0xDC00u && code <= 0xDFFFu) {
+                    throw OpenFmod::FormatError("Unexpected lone low surrogate in JSON string");
                 }
-                if (code < 0x80u) {
-                    out.push_back(static_cast<char>(code));
-                } else if (code < 0x800u) {
-                    out.push_back(static_cast<char>(0xC0u | (code >> 6)));
-                    out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
-                } else {
-                    out.push_back(static_cast<char>(0xE0u | (code >> 12)));
-                    out.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
-                    out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                if (code >= 0xD800u && code <= 0xDBFFu) {
+                    if (pos + 6 > s.size() || s[pos] != '\\' || s[pos + 1] != 'u') {
+                        throw OpenFmod::FormatError("Lone high surrogate in JSON string");
+                    }
+                    pos += 2;
+                    const std::uint32_t low = parseHex4();
+                    if (low < 0xDC00u || low > 0xDFFFu) {
+                        throw OpenFmod::FormatError("Invalid low surrogate in JSON string");
+                    }
+                    code = 0x10000u + (((code - 0xD800u) << 10u) | (low - 0xDC00u));
                 }
+                appendUtf8(out, code);
                 break;
             }
             default:
@@ -434,6 +765,7 @@ private:
     }
 
     Value parseArray() {
+        DepthGuard guard(depth);
         ++pos; // '['
         Value v;
         v.Type = Value::Kind::Array;
@@ -456,6 +788,7 @@ private:
     }
 
     Value parseObject() {
+        DepthGuard guard(depth);
         ++pos; // '{'
         Value v;
         v.Type = Value::Kind::Object;
@@ -548,7 +881,7 @@ int cmdInspect(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const std::string bytes = readFile(argv[2]);
+    const std::string bytes = readFile(utf8Path(argv[2]));
     std::cout << OpenFmod::Bank::InspectBank(bytes) << '\n';
     return 0;
 }
@@ -558,25 +891,26 @@ int cmdUnpack(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const fs::path inputPath = argv[2];
-    const fs::path outputDir = argv[3];
+    const fs::path inputPath = utf8Path(argv[2]);
+    const fs::path outputDir = utf8Path(argv[3]);
     std::uint32_t targetRate = 48000;
     bool nativeRate = false;
     std::optional<std::size_t> onlyBank;
     std::optional<std::size_t> limit;
     for (int i = 4; i < argc; ++i) {
-        const std::string arg = argv[i];
+        const std::string_view arg = argv[i];
         if (arg == "--native-rate") {
             nativeRate = true;
-        } else if (arg == "--rate" && i + 1 < argc) {
-            targetRate = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+        } else if (arg == "--rate") {
+            targetRate = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--rate");
+            if (targetRate == 0) throw std::runtime_error("Sample rate must be positive");
             nativeRate = false;
-        } else if (arg == "--bank" && i + 1 < argc) {
-            onlyBank = std::stoull(argv[++i]);
-        } else if (arg == "--limit" && i + 1 < argc) {
-            limit = std::stoull(argv[++i]);
+        } else if (arg == "--bank") {
+            onlyBank = parseStrictUnsigned<std::size_t>(requireOptionValue(argc, argv, i, arg), "--bank");
+        } else if (arg == "--limit") {
+            limit = parseStrictUnsigned<std::size_t>(requireOptionValue(argc, argv, i, arg), "--limit");
         } else {
-            throw std::runtime_error("Unknown unpack option: " + arg);
+            throw std::runtime_error("Unknown unpack option: " + std::string(arg));
         }
     }
 
@@ -594,8 +928,9 @@ int cmdUnpack(int argc, char** argv) {
     OpenFmod::Sound::Vorbis::SetupRegistry vorbisRegistry;
 
     std::ostringstream out;
-    out << "{\"input\":" << jsonEscape(inputPath.string())
-        << ",\"output_dir\":" << jsonEscape(outputDir.string())
+    out.imbue(std::locale::classic());
+    out << "{\"input\":" << jsonEscape(pathToUtf8(inputPath))
+        << ",\"output_dir\":" << jsonEscape(pathToUtf8(outputDir))
         << ",\"files\":[";
     bool first = true;
     std::size_t writtenCount = 0;
@@ -605,15 +940,29 @@ int cmdUnpack(int argc, char** argv) {
         for (std::size_t s = 0; s < bank.Samples.size(); ++s) {
             if (limit && writtenCount >= *limit) break;
             const auto& sample = bank.Samples[s];
+            if (sample.Channels == 0 || sample.Rate == 0) {
+                throw OpenFmod::FormatError("Sample has invalid zero channel count or sample rate");
+            }
             auto pcm = OpenFmod::Sound::DecodeSample(bank, s, &vorbisRegistry);
             const std::uint32_t outRate = nativeRate ? sample.Rate : targetRate;
             if (!nativeRate && sample.Rate != targetRate) {
+                const WavLayout checkLayout = validateWavLayout(0u, outRate, sample.Channels, 2u);
+                const auto chCount = static_cast<std::size_t>(sample.Channels);
+                const std::size_t srcFrames = pcm.size() / chCount;
+                const std::uint32_t maxWavFrames =
+                    (std::numeric_limits<std::uint32_t>::max() - 36u) / static_cast<std::uint32_t>(checkLayout.BlockAlign);
+                const double expectedFrames = (static_cast<double>(srcFrames) * static_cast<double>(targetRate))
+                    / static_cast<double>(sample.Rate);
+                if (!std::isfinite(expectedFrames) || expectedFrames > static_cast<double>(maxWavFrames)) {
+                    throw std::runtime_error("Resampled WAV output exceeds 4 GiB RIFF limit");
+                }
                 pcm = resampleLinear(pcm, sample.Channels, sample.Rate, targetRate);
             }
             std::ostringstream filename;
+            filename.imbue(std::locale::classic());
             filename << "bank" << b << '_' << std::setw(3) << std::setfill('0') << s
                      << '_' << sanitizeName(sample.Name) << ".wav";
-            const fs::path filePath = outputDir / filename.str();
+            const fs::path filePath = outputDir / utf8Path(filename.str());
             writeFile(filePath, encodeWavPcm16(pcm, outRate, sample.Channels));
             ++writtenCount;
             if (!first) out << ',';
@@ -625,8 +974,8 @@ int cmdUnpack(int argc, char** argv) {
                 << ",\"source_rate\":" << sample.Rate
                 << ",\"output_rate\":" << outRate
                 << ",\"channels\":" << sample.Channels
-                << ",\"frames\":" << (pcm.size() / sample.Channels)
-                << ",\"path\":" << jsonEscape(filePath.string()) << '}';
+                << ",\"frames\":" << (pcm.size() / static_cast<std::size_t>(sample.Channels))
+                << ",\"path\":" << jsonEscape(pathToUtf8(filePath)) << '}';
         }
     }
     out << "]}";
@@ -639,18 +988,23 @@ int cmdPackFsb5(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const fs::path outputPath = argv[2];
+    const fs::path outputPath = utf8Path(argv[2]);
     std::string format = "pcm16";
     int quality = 30;
     std::vector<fs::path> inputs;
+    bool endOfOptions = false;
     for (int i = 3; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--format" && i + 1 < argc) {
-            format = argv[++i];
-        } else if (arg == "--quality" && i + 1 < argc) {
-            quality = std::stoi(argv[++i]);
+        const std::string_view arg = argv[i];
+        if (!endOfOptions && arg == "--") {
+            endOfOptions = true;
+        } else if (!endOfOptions && arg == "--format") {
+            format = std::string(requireOptionValue(argc, argv, i, arg));
+        } else if (!endOfOptions && arg == "--quality") {
+            quality = parseStrictInt(requireOptionValue(argc, argv, i, arg), "--quality");
+        } else if (!endOfOptions && arg.size() >= 2 && arg[0] == '-' && arg[1] == '-') {
+            throw std::runtime_error("Unknown pack-fsb5 option: " + std::string(arg));
         } else {
-            inputs.emplace_back(arg);
+            inputs.push_back(utf8Path(arg));
         }
     }
     if (inputs.empty()) throw std::runtime_error("pack-fsb5 requires at least one input WAV file");
@@ -674,10 +1028,13 @@ int cmdPackFsb5(int argc, char** argv) {
     }
     writeFile(outputPath, fsb);
 
-    std::cout << "{\"output\":" << jsonEscape(outputPath.string())
-              << ",\"bytes\":" << fsb.size()
-              << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(verified.Codec))
-              << ",\"samples\":" << verified.Samples.size() << "}\n";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"output\":" << jsonEscape(pathToUtf8(outputPath))
+        << ",\"bytes\":" << fsb.size()
+        << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(verified.Codec))
+        << ",\"samples\":" << verified.Samples.size() << "}\n";
+    std::cout << out.str();
     return 0;
 }
 
@@ -686,18 +1043,20 @@ int cmdPackStrings(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const fs::path inputJsonPath = argv[2];
-    const fs::path outputBankPath = argv[3];
+    const fs::path inputJsonPath = utf8Path(argv[2]);
+    const fs::path outputBankPath = utf8Path(argv[3]);
     std::uint32_t version = 140;
     OpenFmod::Bank::Guid bankId{};
+    bool explicitBankGuid = false;
     for (int i = 4; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--version" && i + 1 < argc) {
-            version = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--bank-guid" && i + 1 < argc) {
-            bankId = OpenFmod::Bank::ParseGuid(argv[++i]);
+        const std::string_view arg = argv[i];
+        if (arg == "--version") {
+            version = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--version");
+        } else if (arg == "--bank-guid") {
+            bankId = OpenFmod::Bank::ParseGuid(requireOptionValue(argc, argv, i, arg));
+            explicitBankGuid = true;
         } else {
-            throw std::runtime_error("Unknown pack-strings option: " + arg);
+            throw std::runtime_error("Unknown pack-strings option: " + std::string(arg));
         }
     }
 
@@ -705,11 +1064,18 @@ int cmdPackStrings(int argc, char** argv) {
     const auto entries = parseCatalogJson(jsonText);
     const std::string bankBytes = OpenFmod::Bank::WriteStringsBank(entries, bankId, version);
 
-    // Round-trip verify via ReadContainer + ReadCatalog.
-    const auto container = OpenFmod::Bank::ReadContainer(bankBytes);
-    const auto& proj = container.Require("LIST", "PROJ");
-    const auto stdt = proj.Require("STDT").Data(bankBytes);
-    const auto decoded = OpenFmod::Bank::ReadCatalog(stdt);
+    // Round-trip verify via Studio::ReadProject.
+    const auto project = OpenFmod::Studio::ReadProject(bankBytes);
+    if (project.Version != version) {
+        throw std::runtime_error("Strings bank round-trip version mismatch");
+    }
+    if (explicitBankGuid) {
+        const bool isZero = std::all_of(bankId.begin(), bankId.end(), [](std::uint8_t b) { return b == 0u; });
+        if (!isZero && project.Id != bankId) {
+            throw std::runtime_error("Strings bank round-trip GUID mismatch");
+        }
+    }
+    const auto& decoded = project.Catalog;
     if (decoded.size() != entries.size()) {
         throw std::runtime_error("Strings bank round-trip entry count mismatch");
     }
@@ -720,11 +1086,14 @@ int cmdPackStrings(int argc, char** argv) {
     }
 
     writeFile(outputBankPath, bankBytes);
-    std::cout << "{\"input\":" << jsonEscape(inputJsonPath.string())
-              << ",\"output\":" << jsonEscape(outputBankPath.string())
-              << ",\"bytes\":" << bankBytes.size()
-              << ",\"version\":" << version
-              << ",\"entries\":" << decoded.size() << "}\n";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"input\":" << jsonEscape(pathToUtf8(inputJsonPath))
+        << ",\"output\":" << jsonEscape(pathToUtf8(outputBankPath))
+        << ",\"bytes\":" << bankBytes.size()
+        << ",\"version\":" << version
+        << ",\"entries\":" << decoded.size() << "}\n";
+    std::cout << out.str();
     return 0;
 }
 
@@ -733,10 +1102,10 @@ int cmdPatchBank(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const fs::path inputBankPath = argv[2];
-    const std::size_t bankIndex = std::stoull(argv[3]);
-    const fs::path replacementFsbPath = argv[4];
-    const fs::path outputBankPath = argv[5];
+    const fs::path inputBankPath = utf8Path(argv[2]);
+    const std::size_t bankIndex = parseStrictUnsigned<std::size_t>(argv[3], "bank_index");
+    const fs::path replacementFsbPath = utf8Path(argv[4]);
+    const fs::path outputBankPath = utf8Path(argv[5]);
 
     const std::string bankBytes = readFile(inputBankPath);
     const std::string fsbBytes = readFile(replacementFsbPath);
@@ -749,18 +1118,24 @@ int cmdPatchBank(int argc, char** argv) {
     const auto& patchedSubBank = sources.Banks.at(bankIndex);
     std::size_t totalDecodedFrames = 0;
     for (std::size_t s = 0; s < patchedSubBank.Samples.size(); ++s) {
+        if (patchedSubBank.Samples[s].Channels == 0) {
+            throw OpenFmod::FormatError("Patched sample has zero channel count");
+        }
         const auto pcm = OpenFmod::Sound::DecodeSample(patchedSubBank, s, &vorbisRegistry);
-        totalDecodedFrames += pcm.size() / patchedSubBank.Samples[s].Channels;
+        totalDecodedFrames += pcm.size() / static_cast<std::size_t>(patchedSubBank.Samples[s].Channels);
     }
 
     writeFile(outputBankPath, patched);
-    std::cout << "{\"input_bank\":" << jsonEscape(inputBankPath.string())
-              << ",\"output_bank\":" << jsonEscape(outputBankPath.string())
-              << ",\"bank_index\":" << bankIndex
-              << ",\"bytes\":" << patched.size()
-              << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(patchedSubBank.Codec))
-              << ",\"samples\":" << patchedSubBank.Samples.size()
-              << ",\"verified_frames\":" << totalDecodedFrames << "}\n";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"input_bank\":" << jsonEscape(pathToUtf8(inputBankPath))
+        << ",\"output_bank\":" << jsonEscape(pathToUtf8(outputBankPath))
+        << ",\"bank_index\":" << bankIndex
+        << ",\"bytes\":" << patched.size()
+        << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(patchedSubBank.Codec))
+        << ",\"samples\":" << patchedSubBank.Samples.size()
+        << ",\"verified_frames\":" << totalDecodedFrames << "}\n";
+    std::cout << out.str();
     return 0;
 }
 
@@ -776,20 +1151,26 @@ int cmdPackBank(int argc, char** argv) {
         printUsage();
         return 2;
     }
-    const fs::path manifestPath = argv[2];
-    const fs::path outputBankPath = argv[3];
+    const fs::path manifestPath = utf8Path(argv[2]);
+    const fs::path outputBankPath = utf8Path(argv[3]);
     std::optional<std::string> cliFormat;
     std::optional<int> cliQuality;
     std::optional<std::uint32_t> cliVersion;
     std::optional<OpenFmod::Bank::Guid> cliBankGuid;
 
     for (int i = 4; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--format" && i + 1 < argc) cliFormat = argv[++i];
-        else if (arg == "--quality" && i + 1 < argc) cliQuality = std::stoi(argv[++i]);
-        else if (arg == "--version" && i + 1 < argc) cliVersion = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--bank-guid" && i + 1 < argc) cliBankGuid = OpenFmod::Bank::ParseGuid(argv[++i]);
-        else throw std::runtime_error("Unknown pack-bank option: " + arg);
+        const std::string_view arg = argv[i];
+        if (arg == "--format") {
+            cliFormat = std::string(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--quality") {
+            cliQuality = parseStrictInt(requireOptionValue(argc, argv, i, arg), "--quality");
+        } else if (arg == "--version") {
+            cliVersion = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--version");
+        } else if (arg == "--bank-guid") {
+            cliBankGuid = OpenFmod::Bank::ParseGuid(requireOptionValue(argc, argv, i, arg));
+        } else {
+            throw std::runtime_error("Unknown pack-bank option: " + std::string(arg));
+        }
     }
 
     const std::string jsonText = readFile(manifestPath);
@@ -802,11 +1183,29 @@ int cmdPackBank(int argc, char** argv) {
     OpenFmod::Bank::SimpleBankOptions options;
     const JsonParser::Value* eventsVal = nullptr;
     for (const auto& [k, v] : root.Obj) {
-        if (k == "events") eventsVal = &v;
-        else if (k == "codec" && v.Type == JsonParser::Value::Kind::String) options.Codec = parseCodecArg(v.Str);
-        else if (k == "quality" && v.Type == JsonParser::Value::Kind::Number) options.VorbisQuality = static_cast<int>(v.NumVal);
-        else if (k == "version" && v.Type == JsonParser::Value::Kind::Number) options.Version = static_cast<std::uint32_t>(v.NumVal);
-        else if (k == "bank_guid" && v.Type == JsonParser::Value::Kind::String) options.BankId = OpenFmod::Bank::ParseGuid(v.Str);
+        if (k == "events") {
+            eventsVal = &v;
+        } else if (k == "codec") {
+            if (v.Type != JsonParser::Value::Kind::String) {
+                throw OpenFmod::FormatError("Manifest field 'codec' must be a string");
+            }
+            options.Codec = parseCodecArg(v.Str);
+        } else if (k == "quality") {
+            if (v.Type != JsonParser::Value::Kind::Number) {
+                throw OpenFmod::FormatError("Manifest field 'quality' must be an integer");
+            }
+            options.VorbisQuality = jsonNumberToInt(v.NumVal, "quality");
+        } else if (k == "version") {
+            if (v.Type != JsonParser::Value::Kind::Number) {
+                throw OpenFmod::FormatError("Manifest field 'version' must be an integer");
+            }
+            options.Version = jsonNumberToU32(v.NumVal, "version");
+        } else if (k == "bank_guid") {
+            if (v.Type != JsonParser::Value::Kind::String) {
+                throw OpenFmod::FormatError("Manifest field 'bank_guid' must be a string");
+            }
+            options.BankId = OpenFmod::Bank::ParseGuid(v.Str);
+        }
     }
     if (cliFormat) options.Codec = parseCodecArg(*cliFormat);
     if (cliQuality) options.VorbisQuality = *cliQuality;
@@ -829,11 +1228,29 @@ int cmdPackBank(int argc, char** argv) {
         OpenFmod::Bank::SimpleEventSpec spec;
         const JsonParser::Value* filesVal = nullptr;
         for (const auto& [k, v] : item.Obj) {
-            if (k == "path" && v.Type == JsonParser::Value::Kind::String) spec.Path = v.Str;
-            else if (k == "files") filesVal = &v;
-            else if (k == "looped" && v.Type == JsonParser::Value::Kind::Bool) spec.Looped = v.BoolVal;
-            else if (k == "volume_db" && v.Type == JsonParser::Value::Kind::Number) spec.VolumeDecibels = static_cast<float>(v.NumVal);
-            else if (k == "pitch_semitones" && v.Type == JsonParser::Value::Kind::Number) spec.PitchSemitones = static_cast<float>(v.NumVal);
+            if (k == "path") {
+                if (v.Type != JsonParser::Value::Kind::String) {
+                    throw OpenFmod::FormatError("Event field 'path' must be a string");
+                }
+                spec.Path = v.Str;
+            } else if (k == "files") {
+                filesVal = &v;
+            } else if (k == "looped") {
+                if (v.Type != JsonParser::Value::Kind::Bool) {
+                    throw OpenFmod::FormatError("Event field 'looped' must be a boolean");
+                }
+                spec.Looped = v.BoolVal;
+            } else if (k == "volume_db") {
+                if (v.Type != JsonParser::Value::Kind::Number) {
+                    throw OpenFmod::FormatError("Event field 'volume_db' must be a number");
+                }
+                spec.VolumeDecibels = jsonNumberToFloat(v.NumVal, "volume_db");
+            } else if (k == "pitch_semitones") {
+                if (v.Type != JsonParser::Value::Kind::Number) {
+                    throw OpenFmod::FormatError("Event field 'pitch_semitones' must be a number");
+                }
+                spec.PitchSemitones = jsonNumberToFloat(v.NumVal, "pitch_semitones");
+            }
         }
         if (spec.Path.empty() || !filesVal || filesVal->Type != JsonParser::Value::Kind::Array || filesVal->Arr.empty()) {
             throw OpenFmod::FormatError("Each pack-bank event requires 'path' and non-empty 'files' array");
@@ -842,7 +1259,7 @@ int cmdPackBank(int argc, char** argv) {
             if (fval.Type != JsonParser::Value::Kind::String) {
                 throw OpenFmod::FormatError("Event 'files' entries must be string paths");
             }
-            fs::path p(fval.Str);
+            fs::path p = utf8Path(fval.Str);
             if (!p.is_absolute() && !fs::exists(p) && fs::exists(baseDir / p)) {
                 p = baseDir / p;
             }
@@ -868,13 +1285,16 @@ int cmdPackBank(int argc, char** argv) {
     }
 
     writeFile(outputBankPath, bankBytes);
-    std::cout << "{\"output\":" << jsonEscape(outputBankPath.string())
-              << ",\"bank_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(loadedId))
-              << ",\"bytes\":" << bankBytes.size()
-              << ",\"version\":" << options.Version
-              << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(options.Codec)))
-              << ",\"events\":" << events.size()
-              << ",\"samples\":" << totalSamples << "}\n";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"output\":" << jsonEscape(pathToUtf8(outputBankPath))
+        << ",\"bank_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(loadedId))
+        << ",\"bytes\":" << bankBytes.size()
+        << ",\"version\":" << options.Version
+        << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(options.Codec)))
+        << ",\"events\":" << events.size()
+        << ",\"samples\":" << totalSamples << "}\n";
+    std::cout << out.str();
     return 0;
 }
 
@@ -890,24 +1310,33 @@ int cmdRender(int argc, char** argv) {
     std::vector<std::pair<std::string, float>> params;
 
     for (int i = 2; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--bank" && i + 1 < argc) bankPaths.emplace_back(argv[++i]);
-        else if (arg == "--event" && i + 1 < argc) eventArg = argv[++i];
-        else if (arg == "--out" && i + 1 < argc) outPath = argv[++i];
-        else if (arg == "--duration" && i + 1 < argc) duration = std::stod(argv[++i]);
-        else if (arg == "--seed" && i + 1 < argc) seed = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--mix-block" && i + 1 < argc) mixBlock = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--rate" && i + 1 < argc) sampleRate = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--format" && i + 1 < argc) wavFormat = argv[++i];
-        else if (arg == "--param" && i + 1 < argc) {
-            const std::string kv = argv[++i];
+        const std::string_view arg = argv[i];
+        if (arg == "--bank") {
+            bankPaths.push_back(utf8Path(requireOptionValue(argc, argv, i, arg)));
+        } else if (arg == "--event") {
+            eventArg = std::string(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--out") {
+            outPath = utf8Path(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--duration") {
+            duration = parseStrictDouble(requireOptionValue(argc, argv, i, arg), "--duration");
+        } else if (arg == "--seed") {
+            seed = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--seed");
+        } else if (arg == "--mix-block") {
+            mixBlock = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--mix-block");
+        } else if (arg == "--rate") {
+            sampleRate = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--rate");
+        } else if (arg == "--format") {
+            wavFormat = std::string(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--param") {
+            const std::string_view kv = requireOptionValue(argc, argv, i, arg);
             const auto eq = kv.find('=');
-            if (eq == std::string::npos || eq == 0 || eq + 1 >= kv.size()) {
-                throw std::runtime_error("Expected --param name=value, got: " + kv);
+            if (eq == std::string_view::npos || eq == 0 || eq + 1 >= kv.size()) {
+                throw std::runtime_error("Expected --param name=value, got: " + std::string(kv));
             }
-            params.emplace_back(kv.substr(0, eq), std::stof(kv.substr(eq + 1)));
+            params.emplace_back(std::string(kv.substr(0, eq)),
+                                parseStrictFloat(kv.substr(eq + 1), "--param value"));
         } else {
-            throw std::runtime_error("Unknown render option: " + arg);
+            throw std::runtime_error("Unknown render option: " + std::string(arg));
         }
     }
 
@@ -920,6 +1349,26 @@ int cmdRender(int argc, char** argv) {
     if (wavFormat != "pcm16" && wavFormat != "float") {
         throw std::runtime_error("Unsupported --format (expected pcm16 or float): " + wavFormat);
     }
+
+    const std::uint32_t bytesPerSample = (wavFormat == "float") ? 4u : 2u;
+    const std::uint32_t maxWavFrames = (std::numeric_limits<std::uint32_t>::max() - 36u) / (2u * bytesPerSample);
+    const double maxSizeFrames = static_cast<double>(std::numeric_limits<std::size_t>::max() / 2u);
+    const double exactFrames = duration * static_cast<double>(sampleRate);
+    if (!std::isfinite(exactFrames) || exactFrames < 1.0
+        || exactFrames > maxSizeFrames
+        || exactFrames > static_cast<double>(maxWavFrames)) {
+        throw std::runtime_error("Requested render duration exceeds supported frame/WAV limits");
+    }
+    const double roundedFrames = std::round(exactFrames);
+    if (!std::isfinite(roundedFrames) || roundedFrames < 1.0
+        || roundedFrames > static_cast<double>(maxWavFrames)) {
+        throw std::runtime_error("Requested render duration exceeds supported frame/WAV limits");
+    }
+    const auto totalFrames = static_cast<std::size_t>(roundedFrames);
+    if (totalFrames > std::numeric_limits<std::size_t>::max() / 2u) {
+        throw std::runtime_error("Requested render frame count overflows buffer size");
+    }
+    static_cast<void>(validateWavLayout(totalFrames * 2u, sampleRate, 2u, bytesPerSample));
 
     OpenFmod::Studio::System system(sampleRate, seed);
     system.SetMixBlock(mixBlock);
@@ -971,49 +1420,63 @@ int cmdRender(int argc, char** argv) {
 
     instance->Start();
 
-    const std::size_t totalFrames = std::max<std::size_t>(
-        1, static_cast<std::size_t>(std::llround(duration * static_cast<double>(sampleRate))));
-    std::vector<float> stereo(totalFrames * 2, 0.0f);
+    std::vector<float> stereo(totalFrames * 2u, 0.0f);
     constexpr std::size_t kChunk = 512;
     std::size_t rendered = 0;
     while (rendered < totalFrames) {
         const std::size_t count = std::min(kChunk, totalFrames - rendered);
-        system.Render(stereo.data() + rendered * 2, count);
+        system.Render(stereo.data() + rendered * 2u, count);
         rendered += count;
     }
     instance->Stop(true);
 
     double peak = 0.0;
     double sumSq = 0.0;
+    bool allFinite = true;
     for (float s : stereo) {
-        const double a = std::fabs(static_cast<double>(s));
+        const double ds = static_cast<double>(s);
+        if (!std::isfinite(ds)) {
+            allFinite = false;
+            continue;
+        }
+        const double a = std::fabs(ds);
         if (a > peak) peak = a;
         sumSq += a * a;
     }
-    const double rms = std::sqrt(sumSq / static_cast<double>(stereo.size()));
-    const double peakDbfs = peak > 1e-6 ? 20.0 * std::log10(peak) : -120.0;
-    const double rmsDbfs = rms > 1e-6 ? 20.0 * std::log10(rms) : -120.0;
-    const bool clipped = peak > 1.0;
+    const double rms = allFinite
+        ? std::sqrt(sumSq / static_cast<double>(stereo.size()))
+        : std::numeric_limits<double>::quiet_NaN();
+    const double peakDbfs = !allFinite
+        ? std::numeric_limits<double>::quiet_NaN()
+        : (peak > 1e-6 ? 20.0 * std::log10(peak) : -120.0);
+    const double rmsDbfs = !std::isfinite(rms)
+        ? std::numeric_limits<double>::quiet_NaN()
+        : (rms > 1e-6 ? 20.0 * std::log10(rms) : -120.0);
+    const bool clipped = !allFinite || peak > 1.0;
 
     if (wavFormat == "float") {
-        writeFile(outPath, encodeWavFloat32(stereo, sampleRate, 2));
+        writeFile(outPath, encodeWavFloat32(stereo, sampleRate, 2u));
     } else {
-        writeFile(outPath, encodeWavPcm16(stereo, sampleRate, 2));
+        writeFile(outPath, encodeWavPcm16(stereo, sampleRate, 2u));
     }
 
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << std::setprecision(6)
         << "{\"event\":" << jsonEscape(eventArg)
         << ",\"event_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(eventId))
-        << ",\"out\":" << jsonEscape(outPath.string())
+        << ",\"out\":" << jsonEscape(pathToUtf8(outPath))
         << ",\"sample_rate\":" << sampleRate
         << ",\"channels\":2"
         << ",\"format\":" << jsonEscape(wavFormat)
         << ",\"frames\":" << totalFrames
-        << ",\"duration_s\":" << (static_cast<double>(totalFrames) / static_cast<double>(sampleRate))
-        << ",\"peak_dbfs\":" << peakDbfs
-        << ",\"rms_dbfs\":" << rmsDbfs
-        << ",\"clipped\":" << (clipped ? "true" : "false") << "}\n";
+        << ",\"duration_s\":";
+    appendJsonDouble(out, static_cast<double>(totalFrames) / static_cast<double>(sampleRate));
+    out << ",\"peak_dbfs\":";
+    appendJsonDouble(out, peakDbfs);
+    out << ",\"rms_dbfs\":";
+    appendJsonDouble(out, rmsDbfs);
+    out << ",\"clipped\":" << (clipped ? "true" : "false") << "}\n";
     std::cout << out.str();
     return 0;
 }

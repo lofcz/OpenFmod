@@ -149,6 +149,26 @@ struct TrieNode {
     std::string Edge;
     std::optional<std::uint32_t> EntryIndex;
     std::vector<std::unique_ptr<TrieNode>> Children;
+
+    TrieNode() = default;
+    TrieNode(const TrieNode&) = delete;
+    TrieNode& operator=(const TrieNode&) = delete;
+    TrieNode(TrieNode&&) = default;
+    TrieNode& operator=(TrieNode&&) = default;
+
+    ~TrieNode() {
+        std::vector<std::unique_ptr<TrieNode>> stack;
+        stack.swap(Children);
+        while (!stack.empty()) {
+            std::unique_ptr<TrieNode> node = std::move(stack.back());
+            stack.pop_back();
+            if (!node) continue;
+            for (auto& child : node->Children) {
+                if (child) stack.push_back(std::move(child));
+            }
+            node->Children.clear();
+        }
+    }
 };
 
 void insertTrie(TrieNode& root, std::string_view path, std::uint32_t entryIndex) {
@@ -208,19 +228,27 @@ void insertTrie(TrieNode& root, std::string_view path, std::uint32_t entryIndex)
     }
 }
 
-void normalizeTrie(TrieNode& node) {
-    if (node.EntryIndex && !node.Children.empty()) {
-        auto terminal = std::make_unique<TrieNode>();
-        terminal->EntryIndex = node.EntryIndex;
-        node.EntryIndex.reset();
-        node.Children.push_back(std::move(terminal));
+void normalizeTrie(TrieNode& root) {
+    std::vector<TrieNode*> worklist;
+    worklist.push_back(&root);
+    while (!worklist.empty()) {
+        TrieNode* node = worklist.back();
+        worklist.pop_back();
+        if (node->EntryIndex && !node->Children.empty()) {
+            auto terminal = std::make_unique<TrieNode>();
+            terminal->EntryIndex = node->EntryIndex;
+            node->EntryIndex.reset();
+            node->Children.push_back(std::move(terminal));
+        }
+        std::sort(node->Children.begin(), node->Children.end(), [](const auto& a, const auto& b) {
+            const unsigned int ka = a->Edge.empty() ? 0u : static_cast<unsigned int>(static_cast<unsigned char>(a->Edge[0]));
+            const unsigned int kb = b->Edge.empty() ? 0u : static_cast<unsigned int>(static_cast<unsigned char>(b->Edge[0]));
+            return ka < kb;
+        });
+        for (auto& child : node->Children) {
+            worklist.push_back(child.get());
+        }
     }
-    std::sort(node.Children.begin(), node.Children.end(), [](const auto& a, const auto& b) {
-        const unsigned char ka = a->Edge.empty() ? 0u : static_cast<unsigned char>(a->Edge[0]);
-        const unsigned char kb = b->Edge.empty() ? 0u : static_cast<unsigned char>(b->Edge[0]);
-        return ka < kb;
-    });
-    for (auto& child : node.Children) normalizeTrie(*child);
 }
 }
 
@@ -333,6 +361,10 @@ std::string WriteCatalog(const std::vector<CatalogEntry>& entries) {
 }
 
 std::string WriteStringsBank(const std::vector<CatalogEntry>& entries, const Guid& bankId, std::uint32_t version) {
+    const bool validVersion = version == 134 || version == 135 || (version >= 139 && version <= 143);
+    if (!validVersion) {
+        throw FormatError("Unsupported strings bank format version: " + std::to_string(version));
+    }
     const std::string stdtPayload = WriteCatalog(entries);
 
     Guid effectiveId = bankId;
@@ -365,6 +397,9 @@ std::string WriteStringsBank(const std::vector<CatalogEntry>& entries, const Gui
 
     const std::string projChunk = makeRiffChunk("LIST", "PROJ" + bnkiChunk + wavsChunk + sndhChunk + stdtChunk);
     const std::string body = "FEV " + fmtChunk + projChunk;
+    if (body.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("Strings bank exceeds 4 GiB RIFF limit");
+    }
 
     std::string bank;
     bank.reserve(8 + body.size());

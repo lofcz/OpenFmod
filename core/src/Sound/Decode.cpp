@@ -36,7 +36,8 @@ constexpr std::array<std::array<std::int32_t, 2>, 8> kFadpcmCoefs{{
 }};
 
 std::uint16_t readU16Le(const unsigned char* p) {
-    return static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8);
+    return static_cast<std::uint16_t>(
+        static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8));
 }
 
 std::int16_t readS16Le(const unsigned char* p) {
@@ -70,7 +71,7 @@ int decodeImaNibble(std::uint8_t nibble, int& predictor, int& stepIndex) {
     if (nibble & 4) diff += step;
     if (nibble & 8) diff = -diff;
     predictor = std::clamp(predictor + diff, -32768, 32767);
-    stepIndex = std::clamp(stepIndex + kImaIndexTable[nibble & 15], 0, 88);
+    stepIndex = std::clamp(stepIndex + kImaIndexTable[static_cast<std::size_t>(nibble & 0x0Fu)], 0, 88);
     return predictor;
 }
 
@@ -129,8 +130,11 @@ std::vector<float> decodeImaAdpcm(const Sample& sample) {
     const std::size_t channels = sample.Channels;
     const std::size_t frames = sample.Frames;
     constexpr std::size_t kFramesPerBlock = 64;
+    if (channels > std::numeric_limits<std::size_t>::max() / 36) {
+        throw FormatError("IMA-ADPCM block size overflow");
+    }
     const std::size_t blockBytes = 36 * channels;
-    const std::size_t blocksNeeded = (frames + kFramesPerBlock - 1) / kFramesPerBlock;
+    const std::size_t blocksNeeded = 1 + (frames - 1) / kFramesPerBlock;
     if (blocksNeeded > sample.Data.size() / blockBytes) {
         throw FormatError("Truncated IMA-ADPCM sample data");
     }
@@ -155,10 +159,10 @@ std::vector<float> decodeImaAdpcm(const Sample& sample) {
                 for (std::size_t b = 0; b < chunkBytes; ++b) {
                     const std::uint8_t byte = *dataPtr++;
                     const std::size_t f0 = block * kFramesPerBlock + blockFrame + b * 2;
-                    const int s0 = decodeImaNibble(byte & 0x0Fu, predictor[ch], stepIndex[ch]);
+                    const int s0 = decodeImaNibble(static_cast<std::uint8_t>(byte & 0x0Fu), predictor[ch], stepIndex[ch]);
                     if (f0 < frames) out[f0 * channels + ch] = static_cast<float>(s0) / 32768.0f;
                     const std::size_t f1 = f0 + 1;
-                    const int s1 = decodeImaNibble((byte >> 4) & 0x0Fu, predictor[ch], stepIndex[ch]);
+                    const int s1 = decodeImaNibble(static_cast<std::uint8_t>((byte >> 4) & 0x0Fu), predictor[ch], stepIndex[ch]);
                     if (f1 < frames) out[f1 * channels + ch] = static_cast<float>(s1) / 32768.0f;
                 }
             }
@@ -180,8 +184,11 @@ std::vector<float> decodeFadpcm(const Sample& sample) {
     const std::size_t frames = sample.Frames;
     constexpr std::size_t kFramesPerBlock = 256;
     constexpr std::size_t kChannelBlockBytes = 140;
+    if (channels > std::numeric_limits<std::size_t>::max() / kChannelBlockBytes) {
+        throw FormatError("FADPCM block size overflow");
+    }
     const std::size_t blockBytes = kChannelBlockBytes * channels;
-    const std::size_t blocksNeeded = (frames + kFramesPerBlock - 1) / kFramesPerBlock;
+    const std::size_t blocksNeeded = 1 + (frames - 1) / kFramesPerBlock;
     if (blocksNeeded > sample.Data.size() / blockBytes) {
         throw FormatError("Truncated FADPCM sample data");
     }
@@ -206,15 +213,17 @@ std::vector<float> decodeFadpcm(const Sample& sample) {
 
                 const std::int32_t c1 = kFadpcmCoefs[coefIdx][0];
                 const std::int32_t c2 = kFadpcmCoefs[coefIdx][1];
-                const int rshift = 22 - static_cast<int>(std::min<std::uint32_t>(rawShift, 12u));
+                const std::uint32_t shift = std::min<std::uint32_t>(rawShift, 12u);
+                const std::int32_t scale = static_cast<std::int32_t>(1u << (6u + shift));
 
                 for (std::size_t wordIdx = 0; wordIdx < 4; ++wordIdx) {
                     std::uint32_t word = readU32Le(nibblePtr);
                     nibblePtr += 4;
                     for (std::size_t nibIdx = 0; nibIdx < 8; ++nibIdx) {
-                        const std::int32_t nib = static_cast<std::int32_t>(word << 28);
+                        const std::uint32_t n = word & 0x0Fu;
                         word >>= 4;
-                        std::int32_t residual = nib >> rshift;
+                        const std::int32_t s = (n >= 8u ? static_cast<std::int32_t>(n) - 16 : static_cast<std::int32_t>(n));
+                        const std::int32_t residual = s * scale;
                         std::int32_t decoded = (residual + hist1 * c1 - hist2 * c2 + 32) >> 6;
                         decoded = std::clamp(decoded, -32768, 32767);
                         hist2 = hist1;

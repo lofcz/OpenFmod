@@ -6,8 +6,11 @@
 #include "OpenFmod/Sound/Bank.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include <cmath>
+#include <exception>
 #include <iomanip>
+#include <locale>
 #include <map>
+#include <optional>
 #include <sstream>
 namespace OpenFmod::Bank {
 namespace {
@@ -15,7 +18,8 @@ std::string jsonEscape(std::string_view text) {
     std::string out;
     out.reserve(text.size() + 2);
     out.push_back('"');
-    for (unsigned char ch : text) {
+    for (const char raw : text) {
+        const auto ch = static_cast<unsigned char>(raw);
         switch (ch) {
         case '"': out.append("\\\""); break;
         case '\\': out.append("\\\\"); break;
@@ -27,10 +31,11 @@ std::string jsonEscape(std::string_view text) {
         default:
             if (ch < 0x20u) {
                 std::ostringstream hex;
+                hex.imbue(std::locale::classic());
                 hex << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(ch);
                 out.append(hex.str());
             } else {
-                out.push_back(static_cast<char>(ch));
+                out.push_back(raw);
             }
             break;
         }
@@ -42,6 +47,7 @@ std::string jsonEscape(std::string_view text) {
 std::string jsonDouble(double value) {
     if (!std::isfinite(value)) return "null";
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << std::setprecision(9) << value;
     return out.str();
 }
@@ -141,6 +147,7 @@ const Chunk* findChild(const Chunk& parent, std::string_view id, std::string_vie
 
 std::string FormatGuid(const Guid& id) {
     std::ostringstream result;
+    result.imbue(std::locale::classic());
     result << '{' << std::hex << std::setfill('0');
     for (const int index : {3, 2, 1, 0, -1, 5, 4, -1, 7, 6, -1, 8, 9, -1, 10, 11, 12, 13, 14, 15}) {
         if (index < 0) result << '-';
@@ -179,6 +186,7 @@ std::string InspectBank(std::string_view bytes) {
     if (bytes.size() >= 4 && bytes.substr(0, 4) == "FSB5") {
         const auto bank = Sound::ReadBank(bytes);
         std::ostringstream out;
+        out.imbue(std::locale::classic());
         out << "{\"format\":\"fsb5\",\"size\":" << bytes.size() << ',';
         writeFsb5BankJson(out, bank);
         out << '}';
@@ -187,6 +195,7 @@ std::string InspectBank(std::string_view bytes) {
 
     const auto container = ReadContainer(bytes);
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << "{\"format\":\"fev_bank\",\"size\":" << bytes.size() << ",\"riff_size\":" << container.Size;
 
     // Optional FMT version and BNKI project GUID even if ReadProject fails.

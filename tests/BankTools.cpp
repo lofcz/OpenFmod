@@ -231,6 +231,7 @@ void checkFsb5Writers() {
     const auto fsb16 = OpenFmod::Sound::WriteFsb5Pcm16({s0, s1});
     const auto parsed16 = OpenFmod::Sound::ReadBank(fsb16);
     if (parsed16.Codec != static_cast<std::uint32_t>(OpenFmod::Sound::CodecId::Pcm16)
+        || parsed16.DataVersion != 0
         || parsed16.Samples.size() != 2) {
         throw std::runtime_error("WriteFsb5Pcm16 header mismatch");
     }
@@ -264,6 +265,7 @@ void checkFsb5Writers() {
     const auto fsbF = OpenFmod::Sound::WriteFsb5Float({sf});
     const auto parsedF = OpenFmod::Sound::ReadBank(fsbF);
     if (parsedF.Codec != static_cast<std::uint32_t>(OpenFmod::Sound::CodecId::PcmFloat)
+        || parsedF.DataVersion != 0
         || parsedF.Samples.size() != 1 || parsedF.Samples[0].Name != "float_tone") {
         throw std::runtime_error("WriteFsb5Float header mismatch");
     }
@@ -271,6 +273,31 @@ void checkFsb5Writers() {
     if (df.size() != sf.Samples.size()) throw std::runtime_error("WriteFsb5Float decoded size mismatch");
     for (std::size_t i = 0; i < sf.Samples.size(); ++i) {
         assertNear(df[i], sf.Samples[i], 1e-7f, "WriteFsb5Float sample");
+    }
+
+    // Embedded NUL byte in cue name must be rejected.
+    {
+        OpenFmod::Sound::Pcm16SampleInput badCue16;
+        badCue16.Name = "bad_cue_16";
+        badCue16.Rate = 48000;
+        badCue16.Channels = 1;
+        badCue16.Samples = {0, 1024, -1024, 0};
+        badCue16.Cues.push_back(OpenFmod::Sound::Cue{1, std::string("bad\0cue", 7)});
+        bool rejected16 = false;
+        try { static_cast<void>(OpenFmod::Sound::WriteFsb5Pcm16({badCue16})); }
+        catch (const OpenFmod::FormatError&) { rejected16 = true; }
+        if (!rejected16) throw std::runtime_error("WriteFsb5Pcm16 accepted embedded NUL in cue name");
+
+        OpenFmod::Sound::SampleInput badCueFloat;
+        badCueFloat.Name = "bad_cue_f";
+        badCueFloat.Rate = 48000;
+        badCueFloat.Channels = 1;
+        badCueFloat.Samples = {0.0f, 0.25f, -0.25f, 0.0f};
+        badCueFloat.Cues.push_back(OpenFmod::Sound::Cue{1, std::string("a\0b", 3)});
+        bool rejectedFloat = false;
+        try { static_cast<void>(OpenFmod::Sound::WriteFsb5Float({badCueFloat})); }
+        catch (const OpenFmod::FormatError&) { rejectedFloat = true; }
+        if (!rejectedFloat) throw std::runtime_error("WriteFsb5Float accepted embedded NUL in cue name");
     }
 }
 
@@ -611,6 +638,57 @@ void checkStringsBankPacker() {
         dupRejected = true;
     }
     if (!dupRejected) throw std::runtime_error("Duplicate catalog path accepted");
+
+    // Invalid WriteStringsBank format versions must be rejected; boundary valid versions accepted.
+    for (const std::uint32_t badVersion : {0u, 133u, 136u, 138u, 144u, 999u}) {
+        bool versionRejected = false;
+        try {
+            static_cast<void>(OpenFmod::Bank::WriteStringsBank({entries[0]}, sampleId, badVersion));
+        } catch (const OpenFmod::FormatError&) {
+            versionRejected = true;
+        }
+        if (!versionRejected) {
+            throw std::runtime_error("WriteStringsBank accepted unsupported version " + std::to_string(badVersion));
+        }
+    }
+    for (const std::uint32_t goodVersion : {134u, 135u, 139u, 143u}) {
+        const auto verBank = OpenFmod::Bank::WriteStringsBank({entries[0]}, sampleId, goodVersion);
+        const auto verProj = OpenFmod::Studio::ReadProject(verBank);
+        if (verProj.Version != goodVersion || verProj.Catalog.size() != 1
+            || verProj.Catalog[0].Path != entries[0].Path) {
+            throw std::runtime_error("WriteStringsBank valid version round-trip failed for " + std::to_string(goodVersion));
+        }
+    }
+
+    // Iterative deep Radix Trie chain: 3000 nested strict prefixes must pack, unpack, and destroy without stack overflow.
+    {
+        constexpr std::uint32_t kDeepCount = 3000;
+        std::vector<OpenFmod::Bank::CatalogEntry> deepEntries;
+        deepEntries.reserve(kDeepCount);
+        std::string prefix = "event:/";
+        prefix.reserve(7 + kDeepCount);
+        for (std::uint32_t i = 1; i <= kDeepCount; ++i) {
+            prefix.push_back('a');
+            OpenFmod::Bank::Guid id{};
+            id[0] = static_cast<std::uint8_t>(i & 0xFFu);
+            id[1] = static_cast<std::uint8_t>((i >> 8) & 0xFFu);
+            id[14] = 0xDEu;
+            id[15] = 0xADu;
+            deepEntries.push_back(OpenFmod::Bank::CatalogEntry{id, prefix});
+        }
+        const auto deepBank = OpenFmod::Bank::WriteStringsBank(deepEntries, {}, 143);
+        const auto deepContainer = OpenFmod::Bank::ReadContainer(deepBank);
+        const auto deepDecoded = OpenFmod::Bank::ReadCatalog(
+            deepContainer.Require("LIST", "PROJ").Require("STDT").Data(deepBank));
+        if (deepDecoded.size() != deepEntries.size()) {
+            throw std::runtime_error("Deep trie strings bank entry count mismatch");
+        }
+        for (std::size_t i = 0; i < deepEntries.size(); ++i) {
+            if (deepDecoded[i].Id != deepEntries[i].Id || deepDecoded[i].Path != deepEntries[i].Path) {
+                throw std::runtime_error("Deep trie strings bank mismatch at index " + std::to_string(i));
+            }
+        }
+    }
 }
 
 void checkSimpleBankBuilderAndRender() {
@@ -688,6 +766,112 @@ void checkSimpleBankBuilderAndRender() {
             for (float v : block) tailEnergy += static_cast<double>(v) * static_cast<double>(v);
             if (tailEnergy < 1.0 || !inst->IsPlaying()) {
                 throw std::runtime_error("WriteSimpleBank looped event stopped prematurely");
+            }
+            inst->Stop(true);
+        }
+    }
+
+    // Multi-bank WriteSimpleBank loading with shared MasterBusId.
+    {
+        const OpenFmod::Bank::Guid sharedMasterBus{
+            0xA1, 0xA2, 0xA3, 0xA4, 0xB1, 0xB2, 0xC1, 0xC2,
+            0xD1, 0xD2, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6
+        };
+
+        OpenFmod::Bank::SimpleEventSpec evA;
+        evA.Path = "event:/SharedBus/BankA";
+        evA.Samples.push_back(makeTone("tone_a", 440.0f, 4800, 1));
+
+        OpenFmod::Bank::SimpleEventSpec evB;
+        evB.Path = "event:/SharedBus/BankB";
+        evB.Samples.push_back(makeTone("tone_b", 660.0f, 4800, 1));
+
+        OpenFmod::Bank::SimpleBankOptions optsA;
+        optsA.Codec = OpenFmod::Sound::CodecId::Pcm16;
+        optsA.MasterBusId = sharedMasterBus;
+        optsA.IncludeMasterBusPath = true;
+
+        OpenFmod::Bank::SimpleBankOptions optsB;
+        optsB.Codec = OpenFmod::Sound::CodecId::Pcm16;
+        optsB.MasterBusId = sharedMasterBus;
+        optsB.IncludeMasterBusPath = true;
+
+        const auto bankA = OpenFmod::Bank::WriteSimpleBank({evA}, optsA);
+        const auto bankB = OpenFmod::Bank::WriteSimpleBank({evB}, optsB);
+
+        OpenFmod::Studio::System system(48000, 7);
+        system.SetMixBlock(0);
+        static_cast<void>(system.LoadBank(bankA));
+        static_cast<void>(system.LoadBank(bankB));
+        if (system.FindId("bus:/") != sharedMasterBus) {
+            throw std::runtime_error("Shared MasterBusId catalog lookup mismatch");
+        }
+
+        for (const char* path : {"event:/SharedBus/BankA", "event:/SharedBus/BankB"}) {
+            auto inst = system.CreateInstance(system.FindId(path));
+            inst->Start();
+            std::vector<float> stereo(4800 * 2, 0.0f);
+            system.Render(stereo.data(), 4800);
+            double energy = 0.0;
+            for (float v : stereo) energy += static_cast<double>(v) * static_cast<double>(v);
+            if (energy < 1.0) {
+                throw std::runtime_error(std::string("Shared MasterBusId bank silent for ") + path);
+            }
+            inst->Stop(true);
+        }
+
+        // All-zero MasterBusId must be rejected.
+        OpenFmod::Bank::SimpleBankOptions badOpts;
+        badOpts.Codec = OpenFmod::Sound::CodecId::Pcm16;
+        badOpts.MasterBusId = OpenFmod::Bank::Guid{};
+        bool zeroRejected = false;
+        try { static_cast<void>(OpenFmod::Bank::WriteSimpleBank({evA}, badOpts)); }
+        catch (const OpenFmod::FormatError&) { zeroRejected = true; }
+        if (!zeroRejected) throw std::runtime_error("WriteSimpleBank accepted all-zero MasterBusId");
+    }
+
+    // Multi-bank WriteSimpleBank loading with IncludeMasterBusPath = false alongside a primary bank.
+    {
+        OpenFmod::Bank::SimpleEventSpec evMain;
+        evMain.Path = "event:/Multi/Primary";
+        evMain.Samples.push_back(makeTone("primary_tone", 330.0f, 4800, 1));
+
+        OpenFmod::Bank::SimpleEventSpec evAddon;
+        evAddon.Path = "event:/Multi/Addon";
+        evAddon.Samples.push_back(makeTone("addon_tone", 550.0f, 4800, 1));
+
+        OpenFmod::Bank::SimpleBankOptions optsMain;
+        optsMain.Codec = OpenFmod::Sound::CodecId::Pcm16;
+        optsMain.IncludeMasterBusPath = true;
+
+        OpenFmod::Bank::SimpleBankOptions optsAddon;
+        optsAddon.Codec = OpenFmod::Sound::CodecId::Pcm16;
+        optsAddon.IncludeMasterBusPath = false;
+
+        const auto bankMain = OpenFmod::Bank::WriteSimpleBank({evMain}, optsMain);
+        const auto bankAddon = OpenFmod::Bank::WriteSimpleBank({evAddon}, optsAddon);
+
+        const auto addonProj = OpenFmod::Studio::ReadProject(bankAddon);
+        for (const auto& entry : addonProj.Catalog) {
+            if (entry.Path == "bus:/") {
+                throw std::runtime_error("IncludeMasterBusPath = false still emitted bus:/ catalog entry");
+            }
+        }
+
+        OpenFmod::Studio::System system(48000, 11);
+        system.SetMixBlock(0);
+        static_cast<void>(system.LoadBank(bankMain));
+        static_cast<void>(system.LoadBank(bankAddon));
+
+        for (const char* path : {"event:/Multi/Primary", "event:/Multi/Addon"}) {
+            auto inst = system.CreateInstance(system.FindId(path));
+            inst->Start();
+            std::vector<float> stereo(4800 * 2, 0.0f);
+            system.Render(stereo.data(), 4800);
+            double energy = 0.0;
+            for (float v : stereo) energy += static_cast<double>(v) * static_cast<double>(v);
+            if (energy < 1.0) {
+                throw std::runtime_error(std::string("IncludeMasterBusPath=false multi-bank silent for ") + path);
             }
             inst->Stop(true);
         }

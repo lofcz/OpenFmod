@@ -68,6 +68,9 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         for (const auto& cue : sample.Cues) {
             if (cue.Frame > sample.Frames) throw FormatError("Sample cue outside sample range");
             if (cue.Name.size() >= 256) throw FormatError("Sample cue name exceeds 255 bytes");
+            if (cue.Name.find('\0') != std::string::npos) {
+                throw FormatError("Sample cue name contains embedded NUL byte");
+            }
         }
         if (!sample.Name.empty()) hasNames = true;
 
@@ -166,6 +169,9 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
 
     std::string nameSection;
     if (hasNames) {
+        if (samples.size() > std::numeric_limits<std::uint32_t>::max() / 4) {
+            throw FormatError("FSB5 name table overflow");
+        }
         const std::size_t tableBytes = samples.size() * 4;
         std::string stringBlob;
         std::vector<std::uint32_t> nameOffsets;
@@ -174,10 +180,10 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
             if (sample.Name.find('\0') != std::string::npos) {
                 throw FormatError("Sample name contains embedded NUL byte");
             }
-            const std::size_t offset = tableBytes + stringBlob.size();
-            if (offset > std::numeric_limits<std::uint32_t>::max()) {
+            if (stringBlob.size() > std::numeric_limits<std::uint32_t>::max() - tableBytes) {
                 throw FormatError("FSB5 name table overflow");
             }
+            const std::size_t offset = tableBytes + stringBlob.size();
             nameOffsets.push_back(static_cast<std::uint32_t>(offset));
             stringBlob.append(sample.Name);
             stringBlob.push_back('\0');
@@ -192,8 +198,15 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         throw FormatError("FSB5 section exceeds 4 GiB limit");
     }
 
+    constexpr std::size_t kHeaderBytes = 60;
+    if (headers.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes
+        || nameSection.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size()
+        || dataSection.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size() - nameSection.size()) {
+        throw FormatError("FSB5 total size exceeds memory limit");
+    }
+
     std::string result;
-    result.reserve(60 + headers.size() + nameSection.size() + dataSection.size());
+    result.reserve(kHeaderBytes + headers.size() + nameSection.size() + dataSection.size());
     result.append("FSB5", 4);
     appendUnsigned(result, 1, 4); // version
     appendUnsigned(result, samples.size(), 4);
@@ -201,7 +214,7 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
     appendUnsigned(result, nameSection.size(), 4);
     appendUnsigned(result, dataSection.size(), 4);
     appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
-    appendUnsigned(result, 1, 4); // dataVersion
+    appendUnsigned(result, codec == CodecId::Vorbis ? 1u : 0u, 4); // dataVersion
     appendUnsigned(result, 0, 4); // flags
     // 24-byte deterministic content hash/GUID block.
     const std::uint32_t h1 = Binary::Crc32(headers);
@@ -235,11 +248,18 @@ std::string WriteFsb5Pcm16(const std::vector<Pcm16SampleInput>& samples) {
         if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
             throw FormatError("Sample count must be a positive multiple of channel count");
         }
+        const std::size_t totalFrames = input.Samples.size() / input.Channels;
+        if (totalFrames > 0x3FFFFFFFu) {
+            throw FormatError("PCM16 sample exceeds FSB5 frame limit");
+        }
+        if (input.Samples.size() > std::numeric_limits<std::size_t>::max() / 2) {
+            throw FormatError("PCM16 sample payload exceeds size limit");
+        }
         EncodedSample item;
         item.Name = input.Name;
         item.Rate = input.Rate;
         item.Channels = input.Channels;
-        item.Frames = static_cast<std::uint32_t>(input.Samples.size() / input.Channels);
+        item.Frames = static_cast<std::uint32_t>(totalFrames);
         item.Repeat = input.Repeat;
         item.Cues = input.Cues;
         item.Peak = input.Peak;
@@ -278,11 +298,18 @@ std::string WriteFsb5Float(const std::vector<SampleInput>& samples) {
         if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
             throw FormatError("Sample count must be a positive multiple of channel count");
         }
+        const std::size_t totalFrames = input.Samples.size() / input.Channels;
+        if (totalFrames > 0x3FFFFFFFu) {
+            throw FormatError("PCM float sample exceeds FSB5 frame limit");
+        }
+        if (input.Samples.size() > std::numeric_limits<std::size_t>::max() / 4) {
+            throw FormatError("PCM float sample payload exceeds size limit");
+        }
         EncodedSample item;
         item.Name = input.Name;
         item.Rate = input.Rate;
         item.Channels = input.Channels;
-        item.Frames = static_cast<std::uint32_t>(input.Samples.size() / input.Channels);
+        item.Frames = static_cast<std::uint32_t>(totalFrames);
         item.Repeat = input.Repeat;
         item.Cues = input.Cues;
         item.Peak = input.Peak;
