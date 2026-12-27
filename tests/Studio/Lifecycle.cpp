@@ -129,10 +129,39 @@ void checkStopInGap() {
     render(system, 90);
     require(!event->IsPlaying(), "The event outlived its mix block");
 }
+void checkTransitionPosition() {
+    auto project = makeProject(true);
+    const Bank::Guid destination{50};
+    auto& timeline = project.Timelines[timelineId];
+    timeline.Definition.Markers.push_back({destination, 48000, "destination", 0});
+    timeline.Definition.Markers.push_back({{51}, 96000, "end", 0});
+    Transition transition{};
+    transition.Start = transition.End = 480;
+    transition.Destination = destination;
+    transition.Probability = 100;
+    transition.Sequence = TransitionSequence{};
+    transition.Sequence->Duration = 300 * 48;
+    transition.Sequence->SourceOffset = 200 * 48;
+    timeline.Transitions.push_back(transition);
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 10);
+    for (std::uint32_t frames = 30; frames <= 210; frames += 20) {
+        render(system, 20);
+        require(event->GetTimelinePosition() == frames * 48, "The timeline fell back while the source of a transition played on");
+    }
+    render(system, 50);
+    require(event->GetTimelinePosition() == 210 * 48, "The timeline moved between the source and the destination");
+    render(system, 60);
+    require(event->GetTimelinePosition() == 48000 + 10 * 48, "The transition missed its destination");
+}
 }
 void CheckLifecycle() {
     std::string failures;
-    for (const auto run : {checkStopDropsSeek, checkStopInGap}) {
+    for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }

@@ -35,7 +35,7 @@ std::uint32_t TimelineTransport::GetPosition() const {
     if (!sequence) return current.Position;
     const auto& state = *sequence;
     const auto& definition = *state.Model->Sequence;
-    return state.Position >= definition.Duration - definition.DestinationOffset ? state.Destination.Position : current.Position;
+    return state.Position >= definition.Duration - definition.DestinationOffset ? state.Destination.Position : state.Source.Position;
 }
 bool TimelineTransport::IsSustaining() const { return sustain.has_value(); }
 void TimelineTransport::begin(const LogicPoint& point) {
