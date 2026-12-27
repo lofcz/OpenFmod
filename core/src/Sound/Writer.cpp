@@ -1,0 +1,407 @@
+#include "OpenFmod/Sound/Writer.hpp"
+#include "OpenFmod/Sound/Vorbis/State.hpp"
+#include "OpenFmod/Binary/Checksum.hpp"
+#include "OpenFmod/Binary/Reader.hpp"
+#include <vorbis/vorbisenc.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+namespace OpenFmod::Sound {
+namespace {
+constexpr std::array<std::uint32_t, 11> kRateTable{
+    4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000
+};
+constexpr std::array<std::uint32_t, 4> kChannelTable{1, 2, 6, 8};
+
+void appendUnsigned(std::string& out, std::uint64_t value, std::size_t width) {
+    for (std::size_t i = 0; i < width; ++i) {
+        out.push_back(static_cast<char>((value >> (i * 8)) & 0xFFu));
+    }
+}
+
+void appendFloat(std::string& out, float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendUnsigned(out, bits, 4);
+}
+
+struct EncodedSample {
+    std::string Name;
+    std::uint32_t Rate{};
+    std::uint32_t Channels{};
+    std::uint32_t Frames{};
+    std::optional<Loop> Repeat;
+    std::optional<std::uint32_t> VorbisSetup;
+    std::vector<SeekPoint> SeekPoints;
+    std::vector<Cue> Cues;
+    float Peak = 1.0f;
+    std::string Payload;
+};
+
+struct MetadataChunk {
+    std::uint32_t Type{};
+    std::string Payload;
+};
+
+std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) {
+    if (samples.empty()) throw FormatError("Cannot write an empty FSB5 sound bank");
+    if (samples.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("Too many samples for FSB5 sound bank");
+    }
+
+    std::string headers;
+    std::string dataSection;
+    bool hasNames = false;
+
+    for (const auto& sample : samples) {
+        if (!sample.Rate) throw FormatError("Sample rate must be positive");
+        if (!sample.Channels || sample.Channels > 255) throw FormatError("Invalid sample channel count");
+        if (!sample.Frames || sample.Frames > 0x3FFFFFFFu) throw FormatError("Invalid sample frame count");
+        if (!std::isfinite(sample.Peak) || sample.Peak < 0.0f) throw FormatError("Invalid sample peak");
+        if (sample.Repeat) {
+            if (sample.Repeat->Begin > sample.Repeat->End || sample.Repeat->End >= sample.Frames) {
+                throw FormatError("Invalid sample loop range");
+            }
+        }
+        for (const auto& cue : sample.Cues) {
+            if (cue.Frame > sample.Frames) throw FormatError("Sample cue outside sample range");
+            if (cue.Name.size() >= 256) throw FormatError("Sample cue name exceeds 255 bytes");
+        }
+        if (!sample.Name.empty()) hasNames = true;
+
+        if (dataSection.size() % 32 != 0) {
+            dataSection.append(32 - (dataSection.size() % 32), '\0');
+        }
+        const std::size_t dataOffset = dataSection.size();
+        if ((dataOffset / 32) > 0x7FFFFFFu) throw FormatError("FSB5 sample data offset overflow");
+
+        dataSection.append(sample.Payload);
+        if (dataSection.size() % 32 != 0) {
+            dataSection.append(32 - (dataSection.size() % 32), '\0');
+        }
+
+        std::uint64_t rateIndex = 0;
+        bool needRateMeta = true;
+        for (std::size_t i = 0; i < kRateTable.size(); ++i) {
+            if (kRateTable[i] == sample.Rate) {
+                rateIndex = i;
+                needRateMeta = false;
+                break;
+            }
+        }
+
+        std::uint64_t channelIndex = 0;
+        bool needChannelMeta = true;
+        for (std::size_t i = 0; i < kChannelTable.size(); ++i) {
+            if (kChannelTable[i] == sample.Channels) {
+                channelIndex = i;
+                needChannelMeta = false;
+                break;
+            }
+        }
+
+        std::vector<MetadataChunk> metadata;
+        if (needChannelMeta) {
+            MetadataChunk chunk{1, {}};
+            appendUnsigned(chunk.Payload, sample.Channels, 1);
+            metadata.push_back(std::move(chunk));
+        }
+        if (needRateMeta) {
+            MetadataChunk chunk{2, {}};
+            appendUnsigned(chunk.Payload, sample.Rate, 4);
+            metadata.push_back(std::move(chunk));
+        }
+        if (sample.Repeat) {
+            MetadataChunk chunk{3, {}};
+            appendUnsigned(chunk.Payload, sample.Repeat->Begin, 4);
+            appendUnsigned(chunk.Payload, sample.Repeat->End, 4);
+            metadata.push_back(std::move(chunk));
+        }
+        if (!sample.Cues.empty()) {
+            MetadataChunk chunk{4, {}};
+            for (const auto& cue : sample.Cues) {
+                appendUnsigned(chunk.Payload, cue.Frame, 4);
+                chunk.Payload.append(cue.Name);
+                chunk.Payload.append(256 - cue.Name.size(), '\0');
+            }
+            metadata.push_back(std::move(chunk));
+        }
+        if (sample.VorbisSetup) {
+            MetadataChunk chunk{11, {}};
+            appendUnsigned(chunk.Payload, *sample.VorbisSetup, 4);
+            appendUnsigned(chunk.Payload, sample.SeekPoints.size() * 8, 4);
+            for (const auto& point : sample.SeekPoints) {
+                appendUnsigned(chunk.Payload, point.Frame, 4);
+                appendUnsigned(chunk.Payload, point.Offset, 4);
+            }
+            metadata.push_back(std::move(chunk));
+        }
+        if (sample.Peak != 1.0f) {
+            MetadataChunk chunk{13, {}};
+            appendFloat(chunk.Payload, sample.Peak);
+            metadata.push_back(std::move(chunk));
+        }
+
+        const std::uint64_t bits =
+            (static_cast<std::uint64_t>(sample.Frames) << 34)
+            | ((static_cast<std::uint64_t>(dataOffset / 32) & 0x7FFFFFFu) << 7)
+            | ((channelIndex & 0x3u) << 5)
+            | ((rateIndex & 0xFu) << 1)
+            | (metadata.empty() ? 0u : 1u);
+        appendUnsigned(headers, bits, 8);
+
+        for (std::size_t i = 0; i < metadata.size(); ++i) {
+            const auto& chunk = metadata[i];
+            if (chunk.Payload.size() > 0xFFFFFFu) throw FormatError("FSB5 metadata chunk too large");
+            const std::uint32_t metaHeader =
+                ((chunk.Type & 0x7Fu) << 25)
+                | ((static_cast<std::uint32_t>(chunk.Payload.size()) & 0xFFFFFFu) << 1)
+                | (i + 1 < metadata.size() ? 1u : 0u);
+            appendUnsigned(headers, metaHeader, 4);
+            headers.append(chunk.Payload);
+        }
+    }
+
+    std::string nameSection;
+    if (hasNames) {
+        const std::size_t tableBytes = samples.size() * 4;
+        std::string stringBlob;
+        std::vector<std::uint32_t> nameOffsets;
+        nameOffsets.reserve(samples.size());
+        for (const auto& sample : samples) {
+            if (sample.Name.find('\0') != std::string::npos) {
+                throw FormatError("Sample name contains embedded NUL byte");
+            }
+            const std::size_t offset = tableBytes + stringBlob.size();
+            if (offset > std::numeric_limits<std::uint32_t>::max()) {
+                throw FormatError("FSB5 name table overflow");
+            }
+            nameOffsets.push_back(static_cast<std::uint32_t>(offset));
+            stringBlob.append(sample.Name);
+            stringBlob.push_back('\0');
+        }
+        for (const auto offset : nameOffsets) appendUnsigned(nameSection, offset, 4);
+        nameSection.append(stringBlob);
+    }
+
+    if (headers.size() > std::numeric_limits<std::uint32_t>::max()
+        || nameSection.size() > std::numeric_limits<std::uint32_t>::max()
+        || dataSection.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("FSB5 section exceeds 4 GiB limit");
+    }
+
+    std::string result;
+    result.reserve(60 + headers.size() + nameSection.size() + dataSection.size());
+    result.append("FSB5", 4);
+    appendUnsigned(result, 1, 4); // version
+    appendUnsigned(result, samples.size(), 4);
+    appendUnsigned(result, headers.size(), 4);
+    appendUnsigned(result, nameSection.size(), 4);
+    appendUnsigned(result, dataSection.size(), 4);
+    appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
+    appendUnsigned(result, 1, 4); // dataVersion
+    appendUnsigned(result, 0, 4); // flags
+    // 24-byte deterministic content hash/GUID block.
+    const std::uint32_t h1 = Binary::Crc32(headers);
+    const std::uint32_t h2 = Binary::Crc32(nameSection);
+    const std::uint32_t h3 = Binary::Crc32(dataSection);
+    appendUnsigned(result, h1, 4);
+    appendUnsigned(result, h2, 4);
+    appendUnsigned(result, h3, 4);
+    appendUnsigned(result, h1 ^ h2 ^ h3, 4);
+    appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
+    appendUnsigned(result, static_cast<std::uint32_t>(samples.size()), 4);
+    result.append(headers);
+    result.append(nameSection);
+    result.append(dataSection);
+    return result;
+}
+
+std::int16_t floatToPcm16(float value) {
+    if (!std::isfinite(value)) throw FormatError("Nonfinite PCM sample input");
+    const float clamped = std::clamp(value, -1.0f, 1.0f);
+    const long rounded = std::lround(static_cast<double>(clamped) * 32767.0);
+    return static_cast<std::int16_t>(std::clamp<long>(rounded, -32768L, 32767L));
+}
+}
+
+std::string WriteFsb5Pcm16(const std::vector<Pcm16SampleInput>& samples) {
+    std::vector<EncodedSample> encoded;
+    encoded.reserve(samples.size());
+    for (const auto& input : samples) {
+        if (!input.Channels) throw FormatError("Invalid sample channel count");
+        if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
+            throw FormatError("Sample count must be a positive multiple of channel count");
+        }
+        EncodedSample item;
+        item.Name = input.Name;
+        item.Rate = input.Rate;
+        item.Channels = input.Channels;
+        item.Frames = static_cast<std::uint32_t>(input.Samples.size() / input.Channels);
+        item.Repeat = input.Repeat;
+        item.Cues = input.Cues;
+        item.Peak = input.Peak;
+        item.Payload.reserve(input.Samples.size() * 2);
+        for (const auto s : input.Samples) {
+            appendUnsigned(item.Payload, static_cast<std::uint16_t>(s), 2);
+        }
+        encoded.push_back(std::move(item));
+    }
+    return writeFsb5(CodecId::Pcm16, encoded);
+}
+
+std::string WriteFsb5Pcm16(const std::vector<SampleInput>& samples) {
+    std::vector<Pcm16SampleInput> converted;
+    converted.reserve(samples.size());
+    for (const auto& input : samples) {
+        Pcm16SampleInput item;
+        item.Name = input.Name;
+        item.Rate = input.Rate;
+        item.Channels = input.Channels;
+        item.Repeat = input.Repeat;
+        item.Cues = input.Cues;
+        item.Peak = input.Peak;
+        item.Samples.reserve(input.Samples.size());
+        for (const float v : input.Samples) item.Samples.push_back(floatToPcm16(v));
+        converted.push_back(std::move(item));
+    }
+    return WriteFsb5Pcm16(converted);
+}
+
+std::string WriteFsb5Float(const std::vector<SampleInput>& samples) {
+    std::vector<EncodedSample> encoded;
+    encoded.reserve(samples.size());
+    for (const auto& input : samples) {
+        if (!input.Channels) throw FormatError("Invalid sample channel count");
+        if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
+            throw FormatError("Sample count must be a positive multiple of channel count");
+        }
+        EncodedSample item;
+        item.Name = input.Name;
+        item.Rate = input.Rate;
+        item.Channels = input.Channels;
+        item.Frames = static_cast<std::uint32_t>(input.Samples.size() / input.Channels);
+        item.Repeat = input.Repeat;
+        item.Cues = input.Cues;
+        item.Peak = input.Peak;
+        item.Payload.reserve(input.Samples.size() * 4);
+        for (const float v : input.Samples) {
+            if (!std::isfinite(v)) throw FormatError("Nonfinite PCM float sample input");
+            appendFloat(item.Payload, v);
+        }
+        encoded.push_back(std::move(item));
+    }
+    return writeFsb5(CodecId::PcmFloat, encoded);
+}
+
+std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality) {
+    if (quality < -10 || quality > 100) {
+        throw FormatError("Vorbis quality must be in [-10, 100]");
+    }
+    std::vector<EncodedSample> encoded;
+    encoded.reserve(samples.size());
+
+    for (const auto& input : samples) {
+        if (!input.Rate || input.Rate > static_cast<std::uint32_t>(std::numeric_limits<long>::max())) {
+            throw FormatError("Invalid Vorbis sample rate");
+        }
+        if (!input.Channels || input.Channels > 255) {
+            throw FormatError("Invalid Vorbis channel count");
+        }
+        if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
+            throw FormatError("Sample count must be a positive multiple of channel count");
+        }
+        const std::size_t totalFrames = input.Samples.size() / input.Channels;
+        if (totalFrames > 0x3FFFFFFFu) throw FormatError("Vorbis sample exceeds FSB5 frame limit");
+
+        Vorbis::State encoder;
+        int coupling = input.Channels > 1 ? 1 : 0;
+        if (vorbis_encode_setup_vbr(&encoder.Info, static_cast<long>(input.Channels),
+                                    static_cast<long>(input.Rate), quality / 100.0f)) {
+            throw FormatError("Cannot configure Vorbis encoder");
+        }
+        if (vorbis_encode_ctl(&encoder.Info, OV_ECTL_COUPLING_SET, &coupling)
+            || vorbis_encode_setup_init(&encoder.Info)) {
+            throw FormatError("Cannot initialize Vorbis encoder setup");
+        }
+        if (vorbis_analysis_init(&encoder.Dsp, &encoder.Info)
+            || vorbis_block_init(&encoder.Dsp, &encoder.Block)) {
+            throw FormatError("Cannot initialize Vorbis analysis state");
+        }
+
+        ogg_packet identification{}, comment{}, setup{};
+        if (vorbis_analysis_headerout(&encoder.Dsp, &encoder.Comment, &identification, &comment, &setup)) {
+            throw FormatError("Cannot generate Vorbis headers");
+        }
+
+        EncodedSample item;
+        item.Name = input.Name;
+        item.Rate = input.Rate;
+        item.Channels = input.Channels;
+        item.Frames = static_cast<std::uint32_t>(totalFrames);
+        item.Repeat = input.Repeat;
+        item.Cues = input.Cues;
+        item.Peak = input.Peak;
+        item.VorbisSetup = Binary::Crc32(
+            {reinterpret_cast<const char*>(setup.packet), static_cast<std::size_t>(setup.bytes)});
+
+        constexpr std::uint32_t kSeekInterval = 4096;
+        auto drainBlocks = [&]() {
+            while (vorbis_analysis_blockout(&encoder.Dsp, &encoder.Block) == 1) {
+                if (vorbis_analysis(&encoder.Block, nullptr) || vorbis_bitrate_addblock(&encoder.Block)) {
+                    throw FormatError("Cannot encode Vorbis audio block");
+                }
+                ogg_packet packet{};
+                while (vorbis_bitrate_flushpacket(&encoder.Dsp, &packet)) {
+                    if (packet.bytes <= 0) continue;
+                    if (packet.bytes > 65535) throw FormatError("Vorbis packet exceeds FSB5 size limit");
+                    const std::size_t pktOffset = item.Payload.size();
+                    if (pktOffset > std::numeric_limits<std::uint32_t>::max()) {
+                        throw FormatError("Vorbis sample payload exceeds 4 GiB limit");
+                    }
+                    appendUnsigned(item.Payload, static_cast<std::uint16_t>(packet.bytes), 2);
+                    item.Payload.append(reinterpret_cast<const char*>(packet.packet),
+                                        static_cast<std::size_t>(packet.bytes));
+                    if (packet.granulepos > 0 && static_cast<std::uint64_t>(packet.granulepos) < totalFrames) {
+                        const auto granule = static_cast<std::uint32_t>(packet.granulepos);
+                        if ((item.SeekPoints.empty() && granule >= kSeekInterval)
+                            || (!item.SeekPoints.empty() && granule >= item.SeekPoints.back().Frame + kSeekInterval)) {
+                            item.SeekPoints.push_back(SeekPoint{granule, static_cast<std::uint32_t>(pktOffset)});
+                        }
+                    }
+                }
+            }
+        };
+
+        constexpr std::size_t kChunkFrames = 4096;
+        std::size_t submitted = 0;
+        while (submitted < totalFrames) {
+            const std::size_t count = std::min(kChunkFrames, totalFrames - submitted);
+            float** buffer = vorbis_analysis_buffer(&encoder.Dsp, static_cast<int>(count));
+            if (!buffer) throw FormatError("Cannot allocate Vorbis analysis buffer");
+            for (std::size_t f = 0; f < count; ++f) {
+                const std::size_t base = (submitted + f) * input.Channels;
+                for (std::uint32_t ch = 0; ch < input.Channels; ++ch) {
+                    const float v = input.Samples[base + ch];
+                    if (!std::isfinite(v)) throw FormatError("Nonfinite Vorbis sample input");
+                    buffer[ch][f] = v;
+                }
+            }
+            if (vorbis_analysis_wrote(&encoder.Dsp, static_cast<int>(count))) {
+                throw FormatError("Cannot submit PCM frames to Vorbis encoder");
+            }
+            drainBlocks();
+            submitted += count;
+        }
+        if (vorbis_analysis_wrote(&encoder.Dsp, 0)) {
+            throw FormatError("Cannot finalize Vorbis encoder");
+        }
+        drainBlocks();
+        if (item.Payload.empty()) throw FormatError("Vorbis encoder produced no audio packets");
+        encoded.push_back(std::move(item));
+    }
+    return writeFsb5(CodecId::Vorbis, encoded);
+}
+}

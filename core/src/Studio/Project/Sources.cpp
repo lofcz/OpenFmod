@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Project/Sources.hpp"
 #include "OpenFmod/Studio/Project/StreamPool.hpp"
+#include "OpenFmod/Sound/Decode.hpp"
 namespace OpenFmod::Studio {
 SourceLibrary::SourceLibrary(const Library& library)
     : library(library), streams(std::make_shared<VorbisStreams>()) {}
@@ -26,7 +27,7 @@ std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::
         if (!data) {
             auto fresh = std::make_shared<Audio::PcmData>();
             fresh->Layout = format;
-            fresh->Samples = Sound::Vorbis::Decode(*sample, *streams->setup);
+            fresh->Samples = Sound::DecodeSample(*sample, streams->setup.get());
             if (cache) cache->Write(wave, *fresh);
             data = std::move(fresh);
         }
@@ -43,6 +44,10 @@ std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::
 void SourceLibrary::Prepare(const Bank::Guid& wave, bool decodeCompressed) {
     auto sample = library.Retain<Sound::Sample>(wave);
     const auto mode = library.GetOwner<Sound::Sample>(wave)->Sources.Waves.at(wave).Mode;
+    if (sample->Codec != static_cast<std::uint32_t>(Sound::CodecId::Vorbis)) {
+        prepareDecoded(wave, std::move(sample));
+        return;
+    }
     if (decodeCompressed && mode == Bank::LoadingMode::Compressed) {
         prepareDecoded(wave, std::move(sample));
         return;
@@ -65,6 +70,9 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     const auto mode = owner->Sources.Waves.at(wave).Mode;
     if (const auto found = decoded.find(wave); found != decoded.end() && found->second.Sample == sample)
         return std::make_unique<Audio::PcmSource>(found->second.Pcm);
+    if (sample->Codec != static_cast<std::uint32_t>(Sound::CodecId::Vorbis)) {
+        return std::make_unique<Audio::PcmSource>(prepareDecoded(wave, std::move(sample)));
+    }
     switch (mode) {
         case Bank::LoadingMode::Compressed:
         case Bank::LoadingMode::Streaming:

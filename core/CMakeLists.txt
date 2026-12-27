@@ -3,8 +3,13 @@ add_library(OpenFmod STATIC
     src/Bank/Container.cpp
     src/Bank/Catalog.cpp
     src/Bank/Sources.cpp
+    src/Bank/Patcher.cpp
+    src/Bank/Inspector.cpp
+    src/Bank/Builder.cpp
     src/Sound/Bank.cpp
     src/Sound/Metadata.cpp
+    src/Sound/Decode.cpp
+    src/Sound/Writer.cpp
     src/Sound/Vorbis/Setup.cpp
     src/Sound/Vorbis/LowRate.cpp
     src/Sound/Vorbis/DecoderSetup.cpp

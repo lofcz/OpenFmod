@@ -7,7 +7,7 @@
 namespace OpenFmod::Studio {
 namespace {
 bool sameSample(const Sound::Sample& a, const Sound::Sample& b) {
-    if (a.Name != b.Name || a.Rate != b.Rate || a.Channels != b.Channels || a.Frames != b.Frames
+    if (a.Name != b.Name || a.Codec != b.Codec || a.Rate != b.Rate || a.Channels != b.Channels || a.Frames != b.Frames
         || a.Peak != b.Peak || a.VorbisSetup != b.VorbisSetup || a.Data != b.Data
         || a.Repeat.has_value() != b.Repeat.has_value() || a.Cues.size() != b.Cues.size()
         || a.SeekPoints.size() != b.SeekPoints.size()) return false;

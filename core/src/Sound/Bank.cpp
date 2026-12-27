@@ -3,6 +3,46 @@
 #include "OpenFmod/Binary/Reader.hpp"
 #include <array>
 namespace OpenFmod::Sound {
+namespace {
+bool isSupportedCodec(std::uint32_t codec) {
+    switch (static_cast<CodecId>(codec)) {
+    case CodecId::Pcm8:
+    case CodecId::Pcm16:
+    case CodecId::Pcm24:
+    case CodecId::Pcm32:
+    case CodecId::PcmFloat:
+    case CodecId::ImaAdpcm:
+    case CodecId::Vorbis:
+    case CodecId::Fadpcm:
+        return true;
+    default:
+        return false;
+    }
+}
+}
+const char* CodecName(std::uint32_t codec) {
+    switch (static_cast<CodecId>(codec)) {
+    case CodecId::Unknown: return "unknown";
+    case CodecId::Pcm8: return "pcm8";
+    case CodecId::Pcm16: return "pcm16";
+    case CodecId::Pcm24: return "pcm24";
+    case CodecId::Pcm32: return "pcm32";
+    case CodecId::PcmFloat: return "pcmfloat";
+    case CodecId::GcAdpcm: return "gcadpcm";
+    case CodecId::ImaAdpcm: return "imaadpcm";
+    case CodecId::Vag: return "vag";
+    case CodecId::Hevag: return "hevag";
+    case CodecId::Xma: return "xma";
+    case CodecId::Mpeg: return "mpeg";
+    case CodecId::Celt: return "celt";
+    case CodecId::At9: return "at9";
+    case CodecId::Xwma: return "xwma";
+    case CodecId::Vorbis: return "vorbis";
+    case CodecId::Fadpcm: return "fadpcm";
+    case CodecId::Opus: return "opus";
+    }
+    return "unknown";
+}
 Bank ReadBank(std::string_view bytes) {
     Binary::Reader reader(bytes);
     if (reader.Read(4) != "FSB5") throw FormatError("Expected FSB5 sound bank");
@@ -14,9 +54,14 @@ Bank ReadBank(std::string_view bytes) {
     Bank result;
     result.Codec = static_cast<std::uint32_t>(reader.Unsigned(4));
     result.DataVersion = static_cast<std::uint32_t>(reader.Unsigned(4));
-    if (reader.Unsigned(4)) throw FormatError("Unsupported sound bank flags");
+    result.Flags = static_cast<std::uint32_t>(reader.Unsigned(4));
+    if (result.Flags) throw FormatError("Unsupported sound bank flags");
     reader.Read(24);
-    if (result.Codec != 15 || result.DataVersion != 1) throw FormatError("Unsupported sound bank codec or data version");
+    if (!isSupportedCodec(result.Codec)) throw FormatError("Unsupported sound bank codec or data version");
+    const bool isVorbis = result.Codec == static_cast<std::uint32_t>(CodecId::Vorbis);
+    if (isVorbis ? (result.DataVersion != 1) : (result.DataVersion > 1)) {
+        throw FormatError("Unsupported sound bank codec or data version");
+    }
     if (!count || count > headerSize / 8 || !dataSize) throw FormatError("Invalid sound bank section sizes");
     Binary::Reader headers(reader.Read(static_cast<std::size_t>(headerSize)));
     const auto names = reader.Read(static_cast<std::size_t>(nameSize));
@@ -31,6 +76,7 @@ Bank ReadBank(std::string_view bytes) {
         const auto rate = (bits >> 1) & 15;
         if (rate >= rates.size()) throw FormatError("Invalid sample rate index");
         Sample sample;
+        sample.Codec = result.Codec;
         sample.Rate = rates[rate];
         sample.Channels = channels[(bits >> 5) & 3];
         sample.Frames = static_cast<std::uint32_t>(bits >> 34);
@@ -45,7 +91,9 @@ Bank ReadBank(std::string_view bytes) {
             seen[type] = true;
             ReadMetadata(sample, type, headers.Read(static_cast<std::size_t>((metadata >> 1) & 0xffffff)));
         }
-        if (!sample.Rate || !sample.Channels || !sample.VorbisSetup) throw FormatError("Missing sample decoding parameters");
+        if (!sample.Rate || !sample.Channels || (isVorbis && !sample.VorbisSetup)) {
+            throw FormatError("Missing sample decoding parameters");
+        }
         result.Samples.push_back(std::move(sample));
     }
     headers.Finish();
