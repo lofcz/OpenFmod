@@ -10,7 +10,7 @@ struct EventCreationProfile;
 class BusGraph {
 public:
     BusGraph(const Library& library, std::uint32_t sampleRate, Audio::Mixer::Access access = Audio::Mixer::Access::Synchronized);
-    void SetSendDelay(std::size_t frames) { graph.SetSendDelay(frames); }
+    void SetSendDelay(std::size_t frames);
     void Refresh();
     float Audibility(std::uint64_t scope, bool spatial = true) const;
     bool OwnsOutput(const Bank::Guid& bank) const;
@@ -44,6 +44,7 @@ private:
         std::set<Bank::Guid> Local;
         std::uint64_t Parent{};
         std::shared_ptr<const AutomationBindings> Bindings;
+        std::set<std::uint64_t> External;
     };
     struct SendRoute {
         std::shared_ptr<const Send> Model;

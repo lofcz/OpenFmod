@@ -19,6 +19,7 @@ public:
     void RemoveDependency(std::uint64_t source, std::uint64_t consumer);
     void RemoveDependencies(const std::set<std::pair<std::uint64_t, std::uint64_t>>& edges);
     Mixer& GetMixer(std::uint64_t bus);
+    bool HasVoices(std::uint64_t bus) const;
     void SetPaused(std::uint64_t bus, bool paused);
     void SetSilent(std::uint64_t bus, bool silent);
     void SetGain(std::uint64_t bus, float gain);
@@ -44,6 +45,7 @@ public:
 private:
     struct Bus;
     Bus& requireBus(std::uint64_t id);
+    const Bus& requireBus(std::uint64_t id) const;
     std::vector<Bus*> resolveOrder(const std::set<std::pair<std::uint64_t, std::uint64_t>>& dependencies) const;
     std::map<std::uint64_t, std::unique_ptr<Bus>> buses;
     std::set<std::pair<std::uint64_t, std::uint64_t>> dependencies;

@@ -31,8 +31,14 @@ void BusGraph::updateEffects(std::size_t frames) {
                     Audio::SignalMeter meter;
                     const auto sources = controls.find(modulator);
                     if (sources != controls.end()) for (const auto& control : sources->second) {
-                        for (const auto& bus : providers.at(control)) {
-                            const auto value = nodes.at(key(bus, identity.first)).Taps.at(control)->GetMeter();
+                        const auto provider = providers.find(control);
+                        if (provider == providers.end()) continue;
+                        for (const auto& bus : provider->second) {
+                            const auto source = nodes.find(key(bus, identity.first));
+                            if (source == nodes.end()) continue;
+                            const auto tap = source->second.Taps.find(control);
+                            if (tap == source->second.Taps.end()) continue;
+                            const auto value = tap->second->GetMeter();
                             meter.Peak = std::max(meter.Peak, value.Peak);
                             meter.Energy += value.Energy;
                         }

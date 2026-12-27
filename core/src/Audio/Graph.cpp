@@ -20,11 +20,16 @@ struct Graph::Bus {
             if (p->sibling) return p->sibling;
         return nullptr;
     }
+    bool isSilenced() const {
+        for (const auto* bus = this; bus; bus = bus->parentBus)
+            if (bus->silenced) return true;
+        return false;
+    }
     // No voice here reaches anything: a fader on the way is shut, and nothing
     // before it takes a copy or remembers what passed.
     bool unheard() const {
+        if (isSilenced()) return true;
         for (const auto* bus = this; bus; bus = bus->parentBus) {
-            if (bus->silenced) return true;
             const auto passes = [](const std::vector<Processor>& chain) {
                 for (const auto& item : chain) {
                     if (const auto send = std::get_if<std::shared_ptr<Send>>(&item)) { if ((*send)->Gain) return false; }
@@ -66,6 +71,11 @@ Graph::~Graph() = default;
 void Graph::SetPaused(std::uint64_t id, bool paused) { requireBus(id).paused = paused; }
 void Graph::SetSilent(std::uint64_t id, bool silent) { requireBus(id).silenced = silent; }
 Graph::Bus& Graph::requireBus(std::uint64_t id) {
+    const auto found = buses.find(id);
+    if (found == buses.end()) throw FormatError("Unknown audio bus");
+    return *found->second;
+}
+const Graph::Bus& Graph::requireBus(std::uint64_t id) const {
     const auto found = buses.find(id);
     if (found == buses.end()) throw FormatError("Unknown audio bus");
     return *found->second;
@@ -171,6 +181,11 @@ void Graph::RemoveDependencies(const std::set<std::pair<std::uint64_t, std::uint
     order = std::move(updatedOrder);
 }
 Mixer& Graph::GetMixer(std::uint64_t bus) { return requireBus(bus).mixer; }
+bool Graph::HasVoices(std::uint64_t bus) const {
+    const auto& mixer = requireBus(bus).mixer;
+    const auto lock = mixer.lockAccess();
+    return !mixer.voices.empty();
+}
 void Graph::SetGain(std::uint64_t bus, float gain) {
     if (!std::isfinite(gain) || gain < 0) throw FormatError("Invalid audio bus gain");
     requireBus(bus).gain = gain;
@@ -243,12 +258,13 @@ void Graph::Render(float* stereo, std::size_t frames) {
         auto& node = *entry.second;
         node.processed = false;
         if (node.paused) { node.hasSignal = false; continue; }
+        const bool silenced = node.isSilenced();
         node.buffer.resize(frames * SpeakerChannels(node.layout));
         node.hasSignal = node.mixer.render(node.buffer.data(), frames, node.unheard(), false, RenderError);
         if (!node.arriving.empty()) {
-            if (!node.hasSignal && !node.silenced) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
+            if (!node.hasSignal && !silenced) std::fill(node.buffer.begin(), node.buffer.end(), 0.f);
             const auto used = std::min(node.buffer.size(), node.arriving.size());
-            if (!node.silenced) {
+            if (!silenced) {
                 for (std::size_t sample = 0; sample < used; ++sample) node.buffer[sample] += node.arriving[sample];
                 node.hasSignal = true;
             }
@@ -271,7 +287,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
     for (auto* bus : order) {
         auto& node = *bus;
         node.processed = true;
-        if (node.paused || node.silenced) {
+        if (node.paused || node.isSilenced()) {
             silenceTaps(node.before);
             silenceTaps(node.after);
             node.hasSignal = false;
@@ -289,7 +305,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
                     auto& send = **route;
                     if (!send.Gain) continue;
                     auto& destination = requireBus(send.Destination);
-                    if (destination.paused || destination.silenced) continue;
+                    if (destination.paused || destination.isSilenced()) continue;
                     if (!send.Matrix || send.InputLayout != layout) {
                         send.Matrix.emplace(layout, destination.layout);
                         send.InputLayout = layout;
@@ -336,7 +352,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
         }
         if (node.parentBus) {
             auto& parent = *node.parentBus;
-            if (parent.paused || parent.silenced) continue;
+            if (parent.paused || parent.isSilenced()) continue;
             if (!parent.hasSignal) {
                 std::fill(parent.buffer.begin(), parent.buffer.end(), 0.0f);
                 parent.hasSignal = true;

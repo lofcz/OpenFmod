@@ -124,7 +124,11 @@ std::vector<std::shared_ptr<EffectProcessor>> BusGraph::GetPanners(std::uint64_t
     }
     return result;
 }
-Audio::Mixer& BusGraph::GetMixer(const Bank::Guid& bus, std::uint64_t scope) { return graph.GetMixer(Resolve(bus, scope)); }
+Audio::Mixer& BusGraph::GetMixer(const Bank::Guid& bus, std::uint64_t scope) {
+    const auto id = Resolve(bus, scope);
+    if (scope && key(bus, scope).first == 0) scopes.at(scope).External.insert(id);
+    return graph.GetMixer(id);
+}
 void BusGraph::SetVolume(const Bank::Guid& bus, float volume, std::uint64_t scope) {
     if (!std::isfinite(volume) || volume < 0) throw FormatError("Invalid bus volume");
     const auto id = Resolve(bus, scope);
@@ -139,6 +143,7 @@ void BusGraph::SetMuted(const Bank::Guid& bus, bool muted, std::uint64_t scope) 
     graph.SetGain(id, node.Gain());
 }
 void BusGraph::Render(float* stereo, std::size_t frames) {
+    if (connectionsDirty || registryRevision != library.GetRevision()) connect();
     if (frames) updateEffects(frames);
     graph.Render(stereo, frames);
 }

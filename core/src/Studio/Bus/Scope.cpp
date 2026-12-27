@@ -8,7 +8,7 @@ std::uint64_t BusGraph::CreateScope(const Event& event, std::uint64_t parentScop
     if (parentScope && !scopes.count(parentScope)) throw FormatError("Unknown parent bus scope");
     Refresh();
     const auto id = nextScope++;
-    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope, {}};
+    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope, {}, {}};
     scope.Local.insert(event.Groups.begin(), event.Groups.end());
     scopes.emplace(id, std::move(scope));
     try {
@@ -48,7 +48,7 @@ void BusGraph::RemoveScope(std::uint64_t scope) {
     removeNodes(removed);
     scopes.erase(scope);
     prune();
-    connect();
+    connectionsDirty = true;
 }
 bool BusGraph::OwnsOutput(const Bank::Guid& bank) const {
     // Every event also has a master bus. Only the unscoped master at
@@ -73,8 +73,13 @@ void BusGraph::prune() {
         return !entry.first.first && !library.Contains<Bus>(entry.second.Model->Id);
     })) return;
     std::set<std::uint64_t> retained;
+    for (const auto& [id, scope] : scopes) {
+        retained.insert(scope.External.begin(), scope.External.end());
+        static_cast<void>(id);
+    }
     for (const auto& [identity, node] : nodes) {
-        if (identity.first || library.Contains<Bus>(node.Model->Id)) retained.insert(node.AudioId);
+        if (identity.first || library.Contains<Bus>(node.Model->Id) || graph.HasVoices(node.AudioId))
+            retained.insert(node.AudioId);
     }
     std::size_t previous;
     do {

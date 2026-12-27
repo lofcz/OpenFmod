@@ -68,6 +68,11 @@ void BusGraph::attach(Node& node, const std::vector<BusEffect>& effects, Audio::
         }
     }
 }
+void BusGraph::SetSendDelay(std::size_t frames) {
+    const bool modeChanged = (frames == 0) != (graph.GetSendDelay() == 0);
+    graph.SetSendDelay(frames);
+    if (modeChanged) connectionsDirty = true;
+}
 void BusGraph::connect() {
     Refresh();
     if (!connectionsDirty) return;
@@ -98,7 +103,7 @@ void BusGraph::connect() {
             }
         }
     } while (nodes.size() != previous);
-    std::set<std::pair<std::uint64_t, std::uint64_t>> added;
+    std::set<std::pair<std::uint64_t, std::uint64_t>> desired;
     // Delayed sends write to the destination's future arrival queue and have no
     // same-block execution ordering dependency.
     const bool immediateSends = graph.GetSendDelay() == 0;
@@ -107,8 +112,7 @@ void BusGraph::connect() {
             for (const auto& [id, send] : node.Sends) {
                 const auto& destination = nodes.at(key(send.Model->ReturnBus, identity.first));
                 if (destination.ParentAudioId == node.AudioId) continue;
-                const auto edge = std::make_pair(node.AudioId, send.Branch->Destination);
-                if (!connections.count(edge)) added.insert(edge);
+                desired.emplace(node.AudioId, send.Branch->Destination);
                 static_cast<void>(id);
             }
         }
@@ -120,15 +124,22 @@ void BusGraph::connect() {
                 for (const auto& bus : providers.at(control)) {
                     const auto& source = nodes.at(key(bus, identity.first));
                     taps.push_back(source.Taps.at(control));
-                    const auto edge = std::make_pair(source.AudioId, node.AudioId);
-                    if (edge.first != edge.second && !connections.count(edge)) {
-                        added.insert(edge);
-                    }
+                    if (source.AudioId != node.AudioId) desired.emplace(source.AudioId, node.AudioId);
                 }
             }
             processor->SetSidechains(std::move(taps));
         }
     }
+    std::set<std::pair<std::uint64_t, std::uint64_t>> removed;
+    for (const auto& edge : connections) {
+        if (!desired.count(edge)) removed.insert(edge);
+    }
+    std::set<std::pair<std::uint64_t, std::uint64_t>> added;
+    for (const auto& edge : desired) {
+        if (!connections.count(edge)) added.insert(edge);
+    }
+    graph.RemoveDependencies(removed);
+    for (const auto& edge : removed) connections.erase(edge);
     graph.AddDependencies(added);
     connections.merge(added);
     connectionsDirty = false;

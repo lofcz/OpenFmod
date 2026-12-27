@@ -5,6 +5,8 @@
 #include "OpenFmod/Studio/Bus/Graph.hpp"
 #include "OpenFmod/Studio/Effect/Processor.hpp"
 #include "OpenFmod/Studio/Project/Library.hpp"
+#include "OpenFmod/Studio/Runtime/Context.hpp"
+#include "OpenFmod/Studio/Runtime/System.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -292,5 +294,356 @@ void CheckAudioGraph() {
         if (std::abs(out[0] - 1.0f) > 1e-4f || std::abs(out[2 * 32] - 0.5f) > 1e-3f || out[2 * 64] <= 0.2f) {
             throw std::runtime_error("Delayed multi-hop / mutual feedback sends did not propagate");
         }
+    }
+
+    // Silencing an ancestor bus must silence descendants immediately, suppressing
+    // child sends to global returns, zeroing sidechain taps, and still advancing voices.
+    {
+        Graph ancestorSilenced(48000);
+        const auto parent = ancestorSilenced.AddBus(0);
+        const auto child = ancestorSilenced.AddBus(parent);
+        const auto globalReturn = ancestorSilenced.AddBus(0);
+        ancestorSilenced.AddDependency(child, globalReturn);
+        auto send = std::make_shared<Graph::Send>();
+        send->Destination = globalReturn;
+        send->Gain = 1.0f;
+        ancestorSilenced.AddSend(child, ProcessingStage::BeforeFader, send);
+        auto tap = std::make_shared<SignalTap>();
+        ancestorSilenced.AddTransform(child, ProcessingStage::BeforeFader, tap);
+        auto ramp = std::make_shared<PcmData>();
+        ramp->Layout = {48000, 2, 100};
+        ramp->Samples.resize(200);
+        for (std::size_t i = 0; i < 100; ++i) ramp->Samples[2 * i] = ramp->Samples[2 * i + 1] = static_cast<float>(i + 1);
+        ancestorSilenced.GetMixer(child).Play(std::make_unique<PcmSource>(ramp));
+
+        std::vector<float> out(2 * 60, 0.f);
+        ancestorSilenced.Render(out.data(), 10);
+        if (out[0] != 2.f || tap->GetMeter().Peak != 10.f) {
+            throw std::runtime_error("Child bus did not emit audio and tap meter before ancestor silence");
+        }
+
+        ancestorSilenced.SetSilent(parent, true);
+        out.assign(2 * 50, 99.f);
+        ancestorSilenced.Render(out.data(), 50);
+        if (std::any_of(out.begin(), out.end(), [](float v) { return v != 0.f; })) {
+            throw std::runtime_error("Child of silenced ancestor leaked audio via direct output or global return send");
+        }
+        const auto silentTap = tap->GetSamples(50);
+        if (std::any_of(silentTap.begin(), silentTap.end(), [](float v) { return v != 0.f; })
+            || tap->GetMeter().Peak != 0.f || tap->GetMeter().Energy != 0.f) {
+            throw std::runtime_error("Child of silenced ancestor did not silence its sidechain tap");
+        }
+        if (ancestorSilenced.FramesUntilNextEnd() != std::optional<std::uint64_t>{40}) {
+            throw std::runtime_error("Child of silenced ancestor did not advance voice playback");
+        }
+
+        ancestorSilenced.SetSilent(parent, false);
+        out.assign(2 * 40, 0.f);
+        ancestorSilenced.Render(out.data(), 40);
+        if (out[0] != 122.f || out[2 * 39] != 200.f || tap->GetMeter().Peak != 100.f
+            || ancestorSilenced.FramesUntilNextEnd().has_value()) {
+            throw std::runtime_error("Child of un-silenced ancestor did not resume at skipped position");
+        }
+    }
+
+    // BusGraph::prune() must retain unscoped buses that still have active voices
+    // (including infinite loops) or are referenced by a live scope, preventing UAF.
+    {
+        using namespace OpenFmod::Studio;
+        OpenFmod::Bank::Guid bank1Id{}, bank2Id{}, bank3Id{}, masterId{}, evMasterId{}, extBusId{};
+        bank1Id[0] = 20; bank2Id[0] = 21; bank3Id[0] = 22;
+        masterId[0] = 23; evMasterId[0] = 24; extBusId[0] = 25;
+        auto makeBus = [](OpenFmod::Bank::Guid id, BusKind kind, OpenFmod::Bank::Guid parent) {
+            Bus bus;
+            bus.Id = id;
+            bus.Kind = kind;
+            bus.Routing.Bus = parent;
+            bus.ChannelLayout = static_cast<std::uint32_t>(SpeakerMode::Stereo);
+            return bus;
+        };
+        Project p1{};
+        p1.Id = bank1Id;
+        p1.Buses.emplace(masterId, makeBus(masterId, BusKind::Master, {}));
+        p1.Buses.emplace(evMasterId, makeBus(evMasterId, BusKind::Master, {}));
+        Project p2{};
+        p2.Id = bank2Id;
+        p2.Buses.emplace(extBusId, makeBus(extBusId, BusKind::Group, masterId));
+
+        Library library;
+        library.Load(p1);
+        library.Load(p2);
+        BusGraph studioGraph(library, 48000);
+
+        auto tone = std::make_shared<PcmData>();
+        tone->Layout = {48000, 2, 16};
+        tone->Samples.assign(32, 1.0f);
+        VoiceSettings loopSettings{};
+        loopSettings.LoopBegin = 0;
+        loopSettings.LoopEnd = 16;
+        loopSettings.Repeats = -1;
+        auto& extMixer = studioGraph.GetMixer(extBusId);
+        const auto loopVoice = extMixer.Play(std::make_unique<PcmSource>(tone), loopSettings);
+        if (studioGraph.FramesUntilNextEnd().has_value()) {
+            throw std::runtime_error("Infinite loop unexpectedly reported a finite end");
+        }
+
+        // Unloading the bank owning extBusId must NOT prune extBusId while loopVoice is active.
+        library.Unload(bank2Id);
+        studioGraph.Refresh();
+        std::vector<float> out(2 * 16, 0.f);
+        studioGraph.Render(out.data(), 16);
+        if (out[0] != 1.0f || !extMixer.IsPlaying(loopVoice)) {
+            throw std::runtime_error("BusGraph::prune removed an unscoped bus with an active looping voice");
+        }
+        extMixer.Stop(loopVoice);
+
+        // Reload, bind extBusId to a live scope, let a finite voice end, then unload:
+        // the unscoped bus must stay alive until the scope itself is removed.
+        Project p3{};
+        p3.Id = bank3Id;
+        p3.Buses.emplace(extBusId, makeBus(extBusId, BusKind::Group, masterId));
+        library.Load(p3);
+        studioGraph.Refresh();
+
+        Event ev{};
+        ev.MasterBus = evMasterId;
+        ev.InputBus = masterId;
+        const auto scope = studioGraph.CreateScope(ev);
+        auto& scopedExt = studioGraph.GetMixer(extBusId, scope);
+        studioGraph.SetVolume(extBusId, 0.5f);
+        const auto finiteVoice = scopedExt.Play(std::make_unique<PcmSource>(tone));
+        studioGraph.Render(out.data(), 16);
+        if (out[0] != 0.5f || scopedExt.IsPlaying(finiteVoice)) {
+            throw std::runtime_error("Finite voice on scope-referenced unscoped bus did not complete");
+        }
+        library.Unload(bank3Id);
+        studioGraph.Refresh();
+        // Safe while scope still references extBusId.
+        scopedExt.Stop(finiteVoice);
+        studioGraph.RemoveScope(scope);
+
+        // Once the scope is gone and no voices remain, extBusId is pruned; reloading gets default gain 1.0.
+        library.Load(p2);
+        studioGraph.Refresh();
+        studioGraph.GetMixer(extBusId).Play(std::make_unique<PcmSource>(tone));
+        studioGraph.Render(out.data(), 16);
+        if (out[0] != 1.0f) {
+            throw std::runtime_error("Pruned unscoped bus retained stale state after reload");
+        }
+    }
+
+    // BusGraph::RemoveScope() must defer connect() instead of throwing inside ~EventRouting().
+    {
+        using namespace OpenFmod::Studio;
+        OpenFmod::Bank::Guid bank1Id{}, bank2Id{}, masterId{}, evMasterId{}, fxBusId{}, compId{}, scId{};
+        bank1Id[0] = 30; bank2Id[0] = 31; masterId[0] = 32; evMasterId[0] = 33;
+        fxBusId[0] = 34; compId[0] = 35; scId[0] = 36;
+        auto makeBus = [](OpenFmod::Bank::Guid id, BusKind kind, OpenFmod::Bank::Guid parent) {
+            Bus bus;
+            bus.Id = id;
+            bus.Kind = kind;
+            bus.Routing.Bus = parent;
+            bus.ChannelLayout = static_cast<std::uint32_t>(SpeakerMode::Stereo);
+            return bus;
+        };
+        Project p1{};
+        p1.Id = bank1Id;
+        p1.Buses.emplace(masterId, makeBus(masterId, BusKind::Master, {}));
+        p1.Buses.emplace(evMasterId, makeBus(evMasterId, BusKind::Master, {}));
+        auto fxBus = makeBus(fxBusId, BusKind::Group, masterId);
+        fxBus.PreEffects.push_back({compId, 0});
+        p1.Buses.emplace(fxBusId, fxBus);
+        Effect comp{};
+        comp.Id = compId;
+        comp.Type = 18;
+        comp.Parameters = {-20.0f, 4.0f, 1.0f, 10.0f, 0.0f, std::string("\1\0\0\0", 4), true};
+        p1.Effects.emplace(compId, comp);
+
+        Project p2{};
+        p2.Id = bank2Id;
+        Sidechain orphan{};
+        orphan.Id = scId;
+        orphan.Effects.push_back(compId);
+        p2.Sidechains.emplace(scId, orphan);
+
+        Library library;
+        library.Load(p1);
+        BusGraph studioGraph(library, 48000);
+        studioGraph.Resolve(fxBusId);
+        Event ev{};
+        ev.MasterBus = evMasterId;
+        ev.InputBus = masterId;
+        const auto scope = studioGraph.CreateScope(ev);
+
+        // Loading an orphan sidechain makes connect() fail; RemoveScope() must NOT throw.
+        library.Load(p2);
+        studioGraph.Refresh();
+        studioGraph.RemoveScope(scope);
+        std::vector<float> out(2 * 16, 0.f);
+        reject([&] { studioGraph.Render(out.data(), 16); });
+    }
+
+    // SetMixBlock(1024) -> SetMixBlock(0) -> SetMixBlock(1024) must reconcile send
+    // dependency edges in BusGraph::connect().
+    {
+        using namespace OpenFmod::Studio;
+        OpenFmod::Bank::Guid bankId{}, masterId{}, sourceId{}, retId{}, evMasterId{}, sendId{}, scId{}, compId{};
+        bankId[0] = 40; masterId[0] = 41; sourceId[0] = 42; retId[0] = 43;
+        evMasterId[0] = 44; sendId[0] = 45; scId[0] = 46; compId[0] = 47;
+        auto makeBus = [](OpenFmod::Bank::Guid id, BusKind kind, OpenFmod::Bank::Guid parent) {
+            Bus bus;
+            bus.Id = id;
+            bus.Kind = kind;
+            bus.Routing.Bus = parent;
+            bus.ChannelLayout = static_cast<std::uint32_t>(SpeakerMode::Stereo);
+            return bus;
+        };
+        Project project{};
+        project.Id = bankId;
+        project.Buses.emplace(masterId, makeBus(masterId, BusKind::Master, {}));
+        auto source = makeBus(sourceId, BusKind::Group, masterId);
+        source.PreEffects.push_back({sendId, 0});
+        project.Buses.emplace(sourceId, source);
+        auto ret = makeBus(retId, BusKind::Return, masterId);
+        ret.PreEffects.push_back({scId, 0});
+        project.Buses.emplace(retId, ret);
+        auto evMaster = makeBus(evMasterId, BusKind::Master, {});
+        evMaster.PreEffects.push_back({compId, 0});
+        project.Buses.emplace(evMasterId, evMaster);
+        Send send{};
+        send.Id = sendId;
+        send.ReturnBus = retId;
+        send.GainDecibels = 0.0f;
+        project.Sends.emplace(sendId, send);
+        Sidechain sc{};
+        sc.Id = scId;
+        sc.Effects.push_back(compId);
+        project.Sidechains.emplace(scId, sc);
+        Effect comp{};
+        comp.Id = compId;
+        comp.Type = 18;
+        comp.Parameters = {-20.0f, 4.0f, 1.0f, 10.0f, 0.0f, std::string("\1\0\0\0", 4), true};
+        project.Effects.emplace(compId, comp);
+
+        System sys(48000);
+        sys.SetMixBlock(1024);
+        sys.LoadBank(project);
+        // Resolve source while delayed sends are active (no dependency edge source -> ret).
+        sys.SetBusVolume(sourceId, 0.0f);
+
+        // Switching 1024 -> 0 must add the immediate send dependency edge so source runs before ret.
+        sys.SetMixBlock(0);
+        auto pulse = std::make_shared<PcmData>();
+        pulse->Layout = {48000, 2, 32};
+        pulse->Samples.assign(64, 1.0f);
+        sys.GetContext().Buses.GetMixer(sourceId).Play(std::make_unique<PcmSource>(pulse));
+        std::vector<float> out(2 * 32, 0.f);
+        sys.Render(out.data(), 32);
+        if (std::abs(out[0] - 1.0f) > 1e-5f) {
+            throw std::runtime_error("SetMixBlock(1024 -> 0) did not add immediate send dependency edge");
+        }
+
+        // In zero-delay mode, evMaster -> source -> ret -> evMaster forms a dependency cycle.
+        Event ev{};
+        ev.MasterBus = evMasterId;
+        ev.InputBus = sourceId;
+        reject([&] { sys.GetContext().Buses.CreateScope(ev); });
+
+        // Switching 0 -> 1024 must remove the stale send dependency edge so delayed routing succeeds.
+        sys.SetMixBlock(1024);
+        const auto evScope = sys.GetContext().Buses.CreateScope(ev);
+        sys.GetContext().Buses.GetMixer(sourceId).Play(std::make_unique<PcmSource>(pulse));
+        out.assign(2 * 32, 0.f);
+        sys.Render(out.data(), 32);
+        if (out[0] != 0.f) {
+            throw std::runtime_error("SetMixBlock(0 -> 1024) did not restore delayed send timing");
+        }
+        std::vector<float> wait(2 * 992, 0.f);
+        sys.Render(wait.data(), 992);
+        out.assign(2 * 32, 0.f);
+        sys.Render(out.data(), 32);
+        if (std::abs(out[0] - 1.0f) > 1e-5f) {
+            throw std::runtime_error("Delayed send after SetMixBlock(0 -> 1024) did not arrive at 1024 frames");
+        }
+        sys.GetContext().Buses.RemoveScope(evScope);
+    }
+
+    // LoadBank / UnloadBank with sidechain follower providers must reconcile connections
+    // in BusGraph::Render() and guard BusGraph::updateEffects() against missing providers.
+    {
+        using namespace OpenFmod::Studio;
+        OpenFmod::Bank::Guid bank1Id{}, bank2Id{}, masterId{}, targetId{}, sourceId{}, fxId{}, modId{}, scId{};
+        bank1Id[0] = 50; bank2Id[0] = 51; masterId[0] = 52; targetId[0] = 53;
+        sourceId[0] = 54; fxId[0] = 55; modId[0] = 56; scId[0] = 57;
+        auto makeBus = [](OpenFmod::Bank::Guid id, BusKind kind, OpenFmod::Bank::Guid parent) {
+            Bus bus;
+            bus.Id = id;
+            bus.Kind = kind;
+            bus.Routing.Bus = parent;
+            bus.ChannelLayout = static_cast<std::uint32_t>(SpeakerMode::Stereo);
+            return bus;
+        };
+        Project p1{};
+        p1.Id = bank1Id;
+        p1.Buses.emplace(masterId, makeBus(masterId, BusKind::Master, {}));
+        auto target = makeBus(targetId, BusKind::Group, masterId);
+        target.PreEffects.push_back({fxId, 0});
+        p1.Buses.emplace(targetId, target);
+        Effect fx{};
+        fx.Id = fxId;
+        fx.Type = 18;
+        fx.Parameters = {0.f, 1.f, 20.f, 200.f, 0.f, std::string("\0\0\0\0", 4), true};
+        Property gainProp{};
+        gainProp.Id = 1004;
+        gainProp.Modulators.push_back(modId);
+        fx.Properties.emplace(1004, gainProp);
+        p1.Effects.emplace(fxId, fx);
+        PropertyModel<Modulation> mod{};
+        mod.Definition.Id = modId;
+        mod.Definition.Owner = fxId;
+        mod.Definition.PropertyId = 1004;
+        mod.Definition.ValueMode = 0;
+        EnvelopeFollower follower{};
+        follower.Amount = -12.f;
+        follower.MinimumDecibels = -60.f;
+        follower.MaximumDecibels = 0.f;
+        mod.Definition.Parameters = follower;
+        p1.Modulators.emplace(modId, mod);
+
+        Project p2{};
+        p2.Id = bank2Id;
+        auto source = makeBus(sourceId, BusKind::Group, masterId);
+        source.PreEffects.push_back({scId, 0});
+        p2.Buses.emplace(sourceId, source);
+        Sidechain sc{};
+        sc.Id = scId;
+        sc.Followers.push_back(modId);
+        p2.Sidechains.emplace(scId, sc);
+
+        System sys(48000);
+        sys.LoadBank(p1);
+        sys.GetContext().Buses.Resolve(targetId);
+        std::vector<float> out(2 * 64, 0.f);
+        sys.Render(out.data(), 64);
+
+        // Loading bank2 registers a new sidechain provider for modId; Render() must
+        // reconcile connections before updateEffects() without throwing std::out_of_range.
+        const auto loaded2 = sys.LoadBank(p2);
+        sys.Render(out.data(), 64);
+
+        sys.SetBusVolume(sourceId, 0.0f);
+        auto tone = std::make_shared<PcmData>();
+        tone->Layout = {48000, 2, 128};
+        tone->Samples.assign(256, 1.0f);
+        sys.GetContext().Buses.GetMixer(sourceId).Play(std::make_unique<PcmSource>(tone));
+        sys.GetContext().Buses.GetMixer(targetId).Play(std::make_unique<PcmSource>(tone));
+        sys.Render(out.data(), 64);
+        sys.Render(out.data(), 64);
+        if (std::abs(out.back() - std::pow(10.f, -12.f / 20.f)) > 1e-4f) {
+            throw std::runtime_error("Loaded sidechain follower provider did not modulate effect");
+        }
+
+        sys.UnloadBank(loaded2);
+        sys.Render(out.data(), 64);
     }
 }
