@@ -60,14 +60,10 @@ void Voice::advanceLoop() {
 }
 void Voice::Finish() {
     if (settings.Repeats != -1) return;
-    if (position == settings.LoopEnd) {
-        settings.Repeats = 0;
-        endFrame = settings.LoopEnd;
-        return;
-    }
-    advanceLoop();
+    if (position != settings.LoopEnd) advanceLoop();
     settings.Repeats = 0;
     endFrame = settings.LoopEnd;
+    buffered = bufferBegin >= endFrame ? 0 : static_cast<std::size_t>(std::min<std::uint64_t>(buffered, endFrame - bufferBegin));
 }
 std::optional<std::uint64_t> Voice::FramesUntilEnd(float masterPitch) const {
     return framesUntilEnd(rateStep(masterPitch));
@@ -205,7 +201,8 @@ VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, fl
         while (output < frames && frame < endFrame) {
             bufferFrames(frame);
             const auto offset = static_cast<std::size_t>(frame - bufferBegin);
-            const auto count = std::min(frames - output, buffered - offset);
+            const auto available = static_cast<std::size_t>(std::min<std::uint64_t>(buffered - offset, endFrame - frame));
+            const auto count = std::min(frames - output, available);
             const auto* samples = converted.data() + offset * outputChannels;
             auto* destination = stereo + output * outputChannels;
             for (std::size_t index = 0; index < count * outputChannels; ++index) destination[index] += samples[index] * gain;

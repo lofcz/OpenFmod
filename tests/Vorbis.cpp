@@ -160,4 +160,16 @@ void CheckVorbis() {
             throw std::runtime_error("Low-rate setup has other block sizes");
         }
     }
+    {
+        OpenFmod::Sound::Sample emptyChannels;
+        emptyChannels.Rate = 48000;
+        emptyChannels.Channels = 0;
+        emptyChannels.Frames = 1;
+        emptyChannels.VorbisSetup = 1;
+        OpenFmod::Sound::Vorbis::SetupRegistry registry;
+        bool rejected = false;
+        try { OpenFmod::Sound::Vorbis::Decode(emptyChannels, registry); }
+        catch (const OpenFmod::FormatError&) { rejected = true; }
+        if (!rejected) throw std::runtime_error("Zero-channel Vorbis sample accepted");
+    }
 }

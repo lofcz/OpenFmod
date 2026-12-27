@@ -244,6 +244,35 @@ void CheckMixer() {
         mixer.Render(result.data(), remaining);
         if (mixer.IsPlaying(ending)) throw std::runtime_error("Finished loop continued repeating");
     }
+    {
+        VoiceSettings finishSettings;
+        finishSettings.LoopBegin = 0;
+        finishSettings.LoopEnd = 4;
+        finishSettings.Repeats = -1;
+        const std::vector<float> samples{1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99, 99, 99, 99, 99};
+        Voice finishing(std::make_unique<Signal>(samples), finishSettings, 4);
+        std::array<float, 4> head{};
+        const auto firstHalf = finishing.Mix(head.data(), 2, 1);
+        if (!firstHalf.Playing || firstHalf.Frames != 2 || head != std::array<float, 4>{1, 2, 3, 4}) {
+            throw std::runtime_error("Infinite loop did not render its prefix");
+        }
+        finishing.Finish();
+        std::array<float, 12> tail{};
+        const auto afterFinish = finishing.Mix(tail.data(), 6, 1);
+        if (afterFinish.Playing || afterFinish.Frames != 2
+            || tail != std::array<float, 12>{5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0} || finishing.FramesUntilEnd() != 0) {
+            throw std::runtime_error("Finished loop mixed post-loop samples");
+        }
+        Voice atBoundary(std::make_unique<Signal>(samples), finishSettings, 4);
+        std::array<float, 8> loopPass{};
+        atBoundary.Mix(loopPass.data(), 4, 1);
+        atBoundary.Finish();
+        std::array<float, 8> postBoundary{};
+        const auto done = atBoundary.Mix(postBoundary.data(), 4, 1);
+        if (done.Playing || done.Frames != 0 || postBoundary != std::array<float, 8>{}) {
+            throw std::runtime_error("Finished loop at boundary mixed post-loop samples");
+        }
+    }
     const auto loop = mixer.Play(std::make_unique<Signal>(), settings);
     mixer.Render(result.data(), 8);
     if (!mixer.IsPlaying(loop) || !mixer.Stop(loop) || mixer.IsPlaying(loop)) throw std::runtime_error("Loop could not be stopped");

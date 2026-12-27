@@ -32,4 +32,25 @@ void CheckSound() {
         catch (const OpenFmod::FormatError&) { rejected = true; }
         if (!rejected) throw std::runtime_error("Truncated sound bank accepted");
     }
+    {
+        std::string lowRate = "FSB5";
+        TestData::Append(lowRate, 1, 4);
+        TestData::Append(lowRate, 1, 4);
+        TestData::Append(lowRate, 20, 4);
+        TestData::Append(lowRate, 0, 4);
+        TestData::Append(lowRate, 4, 4);
+        TestData::Append(lowRate, 15, 4);
+        TestData::Append(lowRate, 1, 4);
+        TestData::Append(lowRate, 0, 4);
+        lowRate.append(24, '\0');
+        TestData::Append(lowRate, (std::uint64_t{64} << 34) | (3 << 1) | 1, 8);
+        TestData::Append(lowRate, (11 << 25) | (8 << 1), 4);
+        TestData::Append(lowRate, 0x12345678, 4);
+        TestData::Append(lowRate, 0, 4);
+        lowRate.append(4, '\0');
+        const auto parsed = OpenFmod::Sound::ReadBank(lowRate);
+        if (parsed.Samples.size() != 1 || parsed.Samples.front().Rate != 11025) {
+            throw std::runtime_error("Wrong FSB5 sample rate for index 3");
+        }
+    }
 }

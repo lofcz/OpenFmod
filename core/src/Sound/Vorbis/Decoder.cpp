@@ -12,6 +12,7 @@ public:
         if (position > frames) throw FormatError("Vorbis seek exceeds sample duration");
         reader.Read(start.Offset);
         if (!sample.VorbisSetup) throw FormatError("Missing Vorbis setup checksum");
+        if (!channels) throw FormatError("Invalid Vorbis channel count");
         if (frames > std::numeric_limits<std::size_t>::max() / channels) throw FormatError("Decoded sample is too large");
         setup = registry.Prepare(sample.Rate, channels, *sample.VorbisSetup);
         setup->Initialize(decoder);
