@@ -53,7 +53,7 @@ bool EventInstruments::Update(const AutomationInput& input, std::uint64_t tick) 
     if (!stopping) for (auto& [key, trigger] : triggers) {
         const bool enabled = trigger.Model->Settings.Trigger.Evaluate(input.Parameters, input.Stopping);
         if (enabled && !trigger.Enabled) schedule(key, trigger, input, tick);
-        else if (!enabled && trigger.Enabled) end(key, true, tick);
+        else if (!enabled && trigger.Enabled) end(key, key.TimeLocked, tick);
         trigger.Enabled = enabled;
     }
     for (auto it = instances.begin(); it != instances.end();) {

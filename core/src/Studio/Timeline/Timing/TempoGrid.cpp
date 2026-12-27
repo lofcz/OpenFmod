@@ -24,10 +24,9 @@ std::uint64_t TempoGrid::Quantize(std::uint64_t position, QuantizationMode mode,
         [](std::uint64_t time, const TempoMarker& marker) { return time < marker.Position; });
     const auto& current = markers.empty() ? standard : (next == markers.begin() ? *next : *(next - 1));
     if (current.BeatsPerMinute == 0) return next == markers.end() || position == current.Position ? position : next->Position;
-    const auto units = mode == QuantizationMode::Bars
-        ? static_cast<std::uint64_t>(interval) * (8ull * current.Numerator / current.Denominator) : interval;
-    if (!units) throw FormatError("Quantization interval is below the musical grid resolution");
-    const long double step = 1440000.0L * units / current.BeatsPerMinute;
+    const long double step = mode == QuantizationMode::Bars
+        ? 11520000.0L * interval * current.Numerator / (static_cast<long double>(current.Denominator) * current.BeatsPerMinute)
+        : 1440000.0L * interval / current.BeatsPerMinute;
     long double result;
     if (position >= current.Position) {
         const long double distance = position - current.Position;

@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Instrument/Settings.hpp"
 #include "OpenFmod/Studio/Instrument/Definition.hpp"
 #include "OpenFmod/Studio/Instrument/Model.hpp"
+#include "OpenFmod/Studio/Event/Inspection.hpp"
 #include "../Data/Writer.hpp"
 #include <limits>
 #include <stdexcept>
@@ -63,6 +64,54 @@ void CheckInstrument() {
     signedBytes.back() = static_cast<char>(0x80);
     OpenFmod::Binary::Reader reader(signedBytes);
     if (reader.Signed(8) != std::numeric_limits<std::int64_t>::min()) throw std::runtime_error("Incorrect signed integer boundary");
+    // Event inspection checks event-level instruments for oneshot and transition sequences for scheduling mode.
+    {
+        using namespace OpenFmod::Studio;
+        Project project{};
+        project.Id[0] = 50;
+        auto& looping = project.Instruments[{1}];
+        looping.Definition = {{1}, SilenceInstrument{100.0f}};
+        looping.Settings.LoopCount = -1;
+        auto& event = project.Events[{2}].Definition;
+        event.Id = {2};
+        event.Instruments = {{1}};
+        auto& nestedEvent = project.Events[{3}].Definition;
+        nestedEvent.Id = {3};
+        nestedEvent.SchedulingMode = 2;
+        auto& nestedInst = project.Instruments[{4}];
+        nestedInst.Definition = {{4}, EventInstrument{{3}, 0.0f, {}}};
+        auto& nestedEventLocked = project.Events[{5}].Definition;
+        nestedEventLocked.Id = {5};
+        nestedEventLocked.SchedulingMode = 3;
+        auto& nestedInstLocked = project.Instruments[{6}];
+        nestedInstLocked.Definition = {{6}, EventInstrument{{5}, 0.0f, {}}};
+        auto& hostTriggered = project.Events[{7}].Definition;
+        hostTriggered.Id = {7};
+        hostTriggered.Timeline = {8};
+        auto& timelineTriggered = project.Timelines[{8}];
+        timelineTriggered.Definition.Id = {8};
+        Transition tr1;
+        tr1.Sequence = TransitionSequence{};
+        tr1.Sequence->Triggered.push_back({{4}, 0, 100});
+        timelineTriggered.Transitions.push_back(tr1);
+        auto& hostLocked = project.Events[{9}].Definition;
+        hostLocked.Id = {9};
+        hostLocked.Timeline = {10};
+        auto& timelineLocked = project.Timelines[{10}];
+        timelineLocked.Definition.Id = {10};
+        Transition tr2;
+        tr2.Sequence = TransitionSequence{};
+        tr2.Sequence->TimeLocked.push_back({{6}, 0, 100});
+        timelineLocked.Transitions.push_back(tr2);
+        Library library;
+        library.Load(project);
+        if (IsEventOneshot(library, {2})) {
+            throw std::runtime_error("IsEventOneshot ignored looping event-level instrument");
+        }
+        if (EventScheduling(library, {7}) != 2 || EventScheduling(library, {9}) != 3) {
+            throw std::runtime_error("EventScheduling ignored nested events inside transition sequences");
+        }
+    }
     bytes.pop_back();
     try { OpenFmod::Studio::ReadInstrumentSettings(bytes); }
     catch (const OpenFmod::FormatError&) { return; }

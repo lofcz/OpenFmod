@@ -37,6 +37,19 @@ void CheckTimelineSchedule() {
     actions = schedule.Process({5, {{{100, 3, TimelineRole::Destination, true}}}, 1});
     if (actions.size() != 2 || actions[0].Activate || actions[0].Delay != 0) throw std::runtime_error("Removed transition source was not deactivated");
     schedule.Clear();
+    // A sustain point right at the end of an asynchronous instrument's region
+    // must deactivate the deferred instrument immediately rather than leaking it.
+    actions = schedule.Process({10, {{{20, 8, TimelineRole::Main, true}}}, 1});
+    if (actions.size() != 3 || !actions[0].Activate || !actions[1].Activate || actions[2].Activate || !actions[2].Trigger.TimeLocked) {
+        throw std::runtime_error("Timeline setup before sustain end did not defer async deactivation");
+    }
+    actions = schedule.Process({10, {{{30, 8, TimelineRole::Main, false}}}, 1});
+    if (actions.size() != 1 || actions[0].Activate || actions[0].Delay != 0 || actions[0].Trigger.TimeLocked) {
+        throw std::runtime_error("Deferred async instrument leaked across sustain point");
+    }
+    actions = schedule.Process({10, {{{30, 8, TimelineRole::Main, false}}}, 1});
+    if (!actions.empty()) throw std::runtime_error("Deactivated async instrument fired again on sustain");
+    schedule.Clear();
     model.Definition.TimeLocked[0].Duration = 0;
     model.Definition.Triggered.clear();
     actions = schedule.Process({20, {{{0, 4, TimelineRole::Main, true}}}, 1});

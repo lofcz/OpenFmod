@@ -19,7 +19,7 @@ void TimelineSchedule::schedule(const TimelineSpan& span, const TimelineCursor& 
         auto found = active.find(key);
         if ((starts || overlaps) && found == active.end()) {
             const auto position = std::max(cursor.Position, entry.Start);
-            TimelineAction action{key, entry.Instrument, position - cursor.Position, timeLocked ? position - entry.Start : 0, cursor.Role, true};
+            TimelineAction action{key, entry.Instrument, position - cursor.Position, timeLocked ? position - entry.Start : 0, cursor.Role, true, std::nullopt};
             actions.push_back(action);
             found = active.emplace_hint(found, key, action);
         }
@@ -28,7 +28,8 @@ void TimelineSchedule::schedule(const TimelineSpan& span, const TimelineCursor& 
             // A span may end where the timeline jumps. What the jump does with an
             // instrument whose region ends there shows only in the next span.
             const bool undecided = !timeLocked && finish == end && finish != cursor.Position;
-            if (cursor.Advancing && cursor.Position <= finish && finish <= end && !undecided) {
+            const bool ended = cursor.Advancing ? (cursor.Position <= finish && finish <= end && !undecided) : (cursor.Position == finish);
+            if (ended) {
                 auto action = found->second;
                 action.Activate = false;
                 action.Delay = finish - cursor.Position;
@@ -48,7 +49,8 @@ void TimelineSchedule::follow(const TimelineSpan& span, std::vector<TimelineActi
         };
         if (cursor.Role != TimelineRole::Main || known(cursor.Generation)) continue;
         for (auto it = active.begin(); it != active.end();) {
-            const auto [key, value] = *it;
+            const auto& key = it->first;
+            const auto& value = it->second;
             const auto gone = std::none_of(span.Cursors.begin(), span.Cursors.begin() + span.Count, [&](const auto& other) { return other.Generation == key.Generation; });
             const auto* entry = key.TimeLocked || value.Role != TimelineRole::Main ? nullptr : &model.Definition.Triggered[key.Index];
             if (!gone || !entry || cursor.Position < entry->Start || cursor.Position >= TimelineEnd(entry->Start, entry->Duration)) { ++it; continue; }

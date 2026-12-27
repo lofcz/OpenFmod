@@ -15,7 +15,7 @@ void EventInstruments::schedule(const TimelineTrigger& key, const Trigger& trigg
         probability = automation.Evaluate(probability, input, 0);
     }
     if (!std::isfinite(probability)) throw FormatError("Nonfinite instrument playback probability");
-    if (probability < 100 && sample() * 100 > probability) return;
+    if (probability <= 0 || (probability < 100 && sample() * 100 >= probability)) return;
     std::uint64_t delay = 0;
     if (settings.MaximumDelayMilliseconds > 0) {
         const auto milliseconds = settings.MinimumDelayMilliseconds + sample() * (settings.MaximumDelayMilliseconds - settings.MinimumDelayMilliseconds);

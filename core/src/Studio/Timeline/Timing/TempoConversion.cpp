@@ -10,7 +10,7 @@ std::size_t TempoGrid::nextMarker(std::uint32_t position) const {
 double TempoGrid::rate(std::size_t next) const {
     if (markers.empty()) return 120.0;
     const auto& marker = markers[next ? next - 1 : 0];
-    return static_cast<double>(marker.BeatsPerMinute) * marker.Numerator / marker.Denominator;
+    return static_cast<double>(marker.BeatsPerMinute) * marker.Denominator / marker.Numerator;
 }
 double TempoGrid::ToBars(std::uint32_t position, std::uint32_t duration) const {
     auto next = nextMarker(position);

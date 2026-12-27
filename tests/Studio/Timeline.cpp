@@ -3,6 +3,7 @@
 #include "OpenFmod/Studio/Timeline/Timing/TempoGrid.hpp"
 #include "OpenFmod/Studio/Timeline/Timing/Clock.hpp"
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
+#include "OpenFmod/Studio/Timeline/Playback/Scan.hpp"
 #include "../Data/Writer.hpp"
 #include <stdexcept>
 void CheckTimeline() {
@@ -88,6 +89,80 @@ void CheckTimeline() {
     if (region.Start != 100 || region.End != 900 || region.QuantizationMode != 1
         || region.QuantizationInterval != 2 || region.Probability != 75 || region.Flags != 4) {
         throw std::runtime_error("Incorrect transition region");
+    }
+    // Magnet regions trigger anywhere outside their destination marker (including before Start),
+    // ignore unassigned destinations, and clear rejections across [Position, end].
+    {
+        TimelineResource magnetModel;
+        NamedMarker dest{};
+        dest.Id[0] = 7;
+        dest.Position = 100;
+        dest.Duration = 50;
+        magnetModel.Definition.Markers.push_back(dest);
+        Transition magnet;
+        magnet.Destination = dest.Id;
+        magnet.Start = 100;
+        magnet.End = 150;
+        magnet.Probability = 100;
+        magnet.Flags = 16;
+        magnetModel.Transitions.push_back(magnet);
+        Transition unassignedMagnet;
+        unassignedMagnet.Start = 100;
+        unassignedMagnet.End = 150;
+        unassignedMagnet.Probability = 100;
+        unassignedMagnet.Flags = 16;
+        magnetModel.Transitions.push_back(unassignedMagnet);
+        TimelineScan magnetScan(magnetModel);
+        const auto before = magnetScan.Find({10, 50}, {}, {});
+        if (!before || before->Tick != 10 || before->Transition != 0) {
+            throw std::runtime_error("Magnet region clamped candidate tick to region.Start");
+        }
+        magnetModel.Transitions[0].Probability = 50;
+        magnetScan.Reset();
+        unsigned rolls = 0;
+        const auto failOnce = [&] { ++rolls; return 0.9f; };
+        if (magnetScan.Find({10, 50}, {}, failOnce) || rolls != 1) {
+            throw std::runtime_error("Magnet region failed to roll once before destination");
+        }
+        if (magnetScan.Find({100, 150}, {}, failOnce)) {
+            throw std::runtime_error("Magnet region fired inside its destination marker");
+        }
+        const auto after = magnetScan.Find({160, 200}, {}, [&] { ++rolls; return 0.1f; });
+        if (!after || after->Tick != 160 || rolls != 2) {
+            throw std::runtime_error("Magnet region did not clear rejection at exact destination end");
+        }
+    }
+    // Non-4/4 time signatures scale bar rates by Denominator / Numerator.
+    {
+        TempoGrid threeFour({{{}, 3, 4, 0, 120}});
+        if (threeFour.ToBars(0, 72000) != 4.0 || threeFour.ToTicks(0, 4.0) != 72000) {
+            throw std::runtime_error("TempoGrid inverted time signature ratio in musical conversion");
+        }
+        Timeline sigTimeline;
+        sigTimeline.Tempo = {{{}, 4, 4, 0, 120}, {{}, 3, 4, 100000, 120}};
+        NamedMarker target{};
+        target.Id[0] = 9;
+        target.Position = 100000;
+        target.Duration = 72000;
+        sigTimeline.Markers.push_back(target);
+        Transition rel;
+        rel.Destination = target.Id;
+        rel.Start = 0;
+        rel.Flags = 4;
+        if (TransitionDestination(sigTimeline, rel, 48000) != 136000) {
+            throw std::runtime_error("Relative transition across time signatures landed at wrong musical position");
+        }
+    }
+    // /16 time signatures must not truncate bar length to whole eighth notes.
+    {
+        TempoGrid sevenSixteen({{{}, 7, 16, 0, 120}});
+        if (sevenSixteen.Quantize(1, QuantizationMode::Bars, 1) != 42000) {
+            throw std::runtime_error("7/16 bar quantization truncated to eighth notes");
+        }
+        TempoGrid oneSixteen({{{}, 1, 16, 0, 120}});
+        if (oneSixteen.Quantize(1, QuantizationMode::Bars, 1) != 6000) {
+            throw std::runtime_error("1/16 bar quantization failed");
+        }
     }
     bytes.pop_back();
     try { OpenFmod::Studio::ReadTimeline(bytes); }

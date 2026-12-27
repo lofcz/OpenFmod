@@ -26,4 +26,19 @@ void CheckPlaylist() {
     if (once.Next(0.2f) != 1 || once.Next(0.9f) != 1) throw std::runtime_error("One-time selection changed variant");
     PlaylistCursor empty({2, 1, {}}, {});
     if (empty.Next(0)) throw std::runtime_error("Empty playlist selected a variant");
+    // Zero-weight entries must not zero out minimum weight or break Shuffle refill.
+    Playlist zeroShuffle{2, 1, {{{}, 0}, {{}, 100}, {{}, 100}}};
+    PlaylistCursor zeroCursor(zeroShuffle, {false, false, false});
+    const auto firstZero = zeroCursor.Next(0);
+    const auto secondZero = zeroCursor.Next(0);
+    if (firstZero != 1 || secondZero != 2) throw std::runtime_error("Zero-weight entry broke shuffle exhaustion");
+    auto lastZero = secondZero;
+    for (std::size_t index = 0; index < 10; ++index) {
+        const auto selected = zeroCursor.Next(0);
+        if (!selected || *selected == 0 || selected == lastZero) throw std::runtime_error("Zero-weight entry broke shuffle non-repetition");
+        lastZero = selected;
+    }
+    Playlist singlePositive{2, 1, {{{}, 0}, {{}, 100}}};
+    PlaylistCursor singleCursor(singlePositive, {false, false});
+    if (singleCursor.Next(0) != 1 || singleCursor.Next(0) != 1) throw std::runtime_error("Single positive entry with zero-weight sibling failed refill");
 }

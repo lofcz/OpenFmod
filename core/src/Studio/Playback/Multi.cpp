@@ -18,7 +18,12 @@ MultiPlayback::MultiPlayback(const Library& library, const Bank::Guid& instrumen
 }
 void MultiPlayback::next(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
     const auto mode = model->Variants->PlayMode;
-    const auto index = cursor->Next(mode == 1 || mode == 2 ? random() : 0);
+    std::optional<std::size_t> index;
+    if (model->Variants->SelectionMode == 0 && selected) index = selected;
+    else {
+        index = cursor->Advance(mode == 1 || mode == 2 ? random() : 0);
+        if (model->Variants->SelectionMode == 0) selected = index;
+    }
     if (!index || *index >= model->Variants->Entries.size()) throw FormatError("Invalid instrument playlist selection");
     const auto& id = model->Variants->Entries[*index].Id;
     const auto& settings = library.Require<Instrument>(id).Settings;
@@ -29,28 +34,31 @@ void MultiPlayback::next(const AutomationInput& input, double milliseconds, cons
     child = std::move(playback);
     childStart = milliseconds;
 }
-void MultiPlayback::spawn(const AutomationInput& input, double milliseconds, const SoundStart& offset) {
+void MultiPlayback::spawn(const AutomationInput& input, double milliseconds) {
     if (voices.size() >= scatter->MaxVoices) {
         if (static_cast<StealingMode>(scatter->Mode) != StealingMode::Oldest) return;
         auto& [begin, oldest] = voices.front();
         oldest->Stop(true, milliseconds - begin);
         voices.erase(voices.begin());
     }
+    const auto offset = pendingStart.value_or(SoundStart{});
+    pendingStart.reset();
     next(input, milliseconds, offset);
     voices.emplace_back(milliseconds, std::move(child));
 }
-void MultiPlayback::scatterVoices(const AutomationInput& input, double milliseconds, double elapsed, float pitch, const SoundStart& offset) {
+void MultiPlayback::scatterVoices(const AutomationInput& input, double milliseconds, double elapsed, float pitch) {
     // The spawn rate and pitch speed up the countdown to the next voice. They
     // act at once: at a rate of zero it stands still, and it goes on from
     // there when the rate rises. A full scatterer that may not steal misses
     // its turn and draws the next interval; it does not wait for a free voice.
     untilSpawn -= elapsed * spawnSpeed;
     spawnSpeed = std::max(0.0f, controls.Get(22)) / 100 * pitch;
-    if (!emitting || spawnSpeed <= 0 || untilSpawn > 0) return;
+    if (!emitting || spawnSpeed <= 0 || untilSpawn > 0 || (lastSpawn && milliseconds <= *lastSpawn)) return;
     const auto minimum = static_cast<double>(scatter->MinimumIntervalSeconds);
     const auto maximum = static_cast<double>(scatter->MaximumIntervalSeconds);
     untilSpawn = std::max(0.0, untilSpawn + 1000 * (minimum + random() * (maximum - minimum)));
-    spawn(input, milliseconds, offset);
+    lastSpawn = milliseconds;
+    spawn(input, milliseconds);
 }
 void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input) {
     if (started) throw FormatError("Playlist playback has already started");
@@ -63,7 +71,7 @@ void MultiPlayback::Start(const SoundStart& start, const AutomationInput& input)
     controls.Update(input, 0);
     if (scatter) {
         emitting = true;
-        scatterVoices(input, 0, 0, controls.GetPitch(input), controls.Begin(start));
+        pendingStart = controls.Begin(start);
     } else next(input, 0, controls.Begin(start));
     repeats = start.Repeats;
     started = true;
@@ -86,7 +94,7 @@ void MultiPlayback::Update(const AutomationInput& input, double milliseconds, fl
             return !voice.second->IsPlaying();
         }), voices.end());
         const auto pitch = parentPitch * controls.GetPitch(input);
-        scatterVoices(input, milliseconds, elapsed, pitch, {});
+        scatterVoices(input, milliseconds, elapsed, pitch);
         for (auto& [begin, voice] : voices)
             voice->Update(input, milliseconds - begin, parentGain * controls.GetGain(), pitch);
         finished = !emitting && voices.empty();

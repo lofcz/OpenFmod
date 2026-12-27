@@ -7,6 +7,7 @@ using namespace OpenFmod::Studio;
 struct Voices {
     std::vector<double> Starts;
     std::vector<double> Stops;
+    std::vector<SoundStart> Offsets;
     double Now{};
     double Length{1e9};
     float Pitch{};
@@ -14,7 +15,11 @@ struct Voices {
 class Voice final : public IPlayback {
 public:
     explicit Voice(Voices& voices) : voices(voices) {}
-    void Start(const SoundStart&, const AutomationInput&) override { voices.Starts.push_back(voices.Now); playing = true; }
+    void Start(const SoundStart& start, const AutomationInput&) override {
+        voices.Starts.push_back(voices.Now);
+        voices.Offsets.push_back(start);
+        playing = true;
+    }
     void Update(const AutomationInput&, double milliseconds, float, float pitch) override {
         voices.Pitch = pitch;
         if (milliseconds >= voices.Length) playing = false;
@@ -137,6 +142,65 @@ void CheckScatter() {
         play(setup, voices, 437.5);
         require(voices.Starts, {0, 125, 250, 375}, "Full scatterer did not start a voice in place of its oldest");
         require(voices.Stops, {250, 375}, "Scatterer did not steal its oldest voice");
+    }
+    {
+        // Zero interval must not spawn duplicate voices at t = 0 or on repeated zero-elapsed updates.
+        Project project{};
+        project.Id = {10};
+        auto& child = project.Instruments[{2}];
+        child.Definition = {{2}, SilenceInstrument{1}};
+        auto& model = project.Instruments[{1}];
+        model.Definition = {{1}, MultiInstrument{ScatterSettings{8, 0, 0, 0, 0, 100, 0, 0}}};
+        model.Settings.Properties = {{0, 0.f}, {1, 0.f}};
+        model.Variants = Playlist{0, 1, {{{2}, 1}}};
+        Library library;
+        library.Load(project);
+        const AutomationBindings bindings(library, Event{});
+        auto cursor = std::make_shared<PlaylistCursor>(*library.Require<Instrument>({1}).Variants, std::vector<bool>{false});
+        Voices voices;
+        MultiPlayback playback(library, {1}, bindings, [] { return 0.0f; }, cursor,
+            [&](const auto&) { return std::make_unique<Voice>(voices); });
+        playback.Start({}, {});
+        playback.Update({}, 0);
+        playback.Update({}, 0);
+        voices.Now = 12.5;
+        playback.Update({}, 12.5);
+        playback.Update({}, 12.5);
+        require(voices.Starts, {0, 12.5}, "Zero-interval scatterer spawned duplicates on zero-elapsed updates");
+    }
+    {
+        // A pending start offset is retained while SpawnRate is zero and applied to the first spawned voice only.
+        Project project{};
+        project.Id = {11};
+        auto& child = project.Instruments[{2}];
+        child.Definition = {{2}, SilenceInstrument{1}};
+        auto& model = project.Instruments[{1}];
+        model.Definition = {{1}, MultiInstrument{ScatterSettings{4, 0, 0.0625f, 0.1875f, 0, 0, 0, 0}}};
+        model.Settings.Properties = {{0, 0.f}, {1, 0.f}};
+        model.Variants = Playlist{0, 1, {{{2}, 1}}};
+        Envelope envelope{};
+        envelope.Peak = 0;
+        envelope.HoldMilliseconds = 250;
+        envelope.Sustain = 100;
+        project.Modulators[{3}].Definition = {{3}, {1}, 22, 0, envelope};
+        Property rate{};
+        rate.Id = 22;
+        rate.Modulators = {{3}};
+        model.Properties.emplace(22, rate);
+        Library library;
+        library.Load(project);
+        const AutomationBindings bindings(library, Event{});
+        auto cursor = std::make_shared<PlaylistCursor>(*library.Require<Instrument>({1}).Variants, std::vector<bool>{false});
+        Voices voices;
+        MultiPlayback playback(library, {1}, bindings, [] { return 0.5f; }, cursor,
+            [&](const auto&) { return std::make_unique<Voice>(voices); });
+        playback.Start({480, 25.0f, 0}, {});
+        for (voices.Now = 12.5; voices.Now <= 400; voices.Now += 12.5) playback.Update({}, voices.Now);
+        require(voices.Starts, {250, 375}, "Delayed scatterer did not spawn at expected times");
+        if (voices.Offsets.size() != 2 || voices.Offsets[0].OffsetTicks != 480 || voices.Offsets[0].OffsetPercent != 25.0f
+            || voices.Offsets[1].OffsetTicks != 0 || voices.Offsets[1].OffsetPercent != 0.0f) {
+            throw std::runtime_error("Scatterer lost pending start offset while SpawnRate was zero");
+        }
     }
     {
         Setup setup;

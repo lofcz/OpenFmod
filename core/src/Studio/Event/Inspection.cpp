@@ -20,6 +20,10 @@ public:
             return result;
         }
         bool result = (event.Flags & 2) == 0;
+        for (const auto& instrument : event.Instruments) {
+            if (!result) break;
+            if (!instrumentOneshot(instrument)) { result = false; break; }
+        }
         for (const auto& layoutId : event.ParameterLayouts) {
             if (!result) break;
             const auto& layout = library.Require<ParameterLayout>(layoutId);
@@ -96,6 +100,11 @@ std::uint32_t EventScheduling(const Library& library, const Bank::Guid& event) {
         const auto add = [&](const auto& schedule) { for (const auto& entry : schedule) instruments.push_back(entry.Instrument); };
         add(timeline.Definition.Triggered);
         add(timeline.Definition.TimeLocked);
+        for (const auto& transition : timeline.Transitions) {
+            if (!transition.Sequence) continue;
+            add(transition.Sequence->Triggered);
+            add(transition.Sequence->TimeLocked);
+        }
     }
     return result;
 }

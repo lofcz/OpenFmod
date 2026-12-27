@@ -21,7 +21,7 @@ bool TimelineScan::roll(float probability, const std::function<float()>& random)
 std::optional<std::uint32_t> TimelineScan::candidate(std::size_t index, std::uint32_t begin, std::uint32_t end, const std::function<float()>& random) {
     const auto& region = timeline.Transitions[index];
     if (region.Probability == 0) return std::nullopt;
-    auto position = std::max(begin, region.Start);
+    auto position = (region.Flags & 16) ? begin : std::max(begin, region.Start);
     if (!region.QuantizationMode) {
         if (!rejected.count(index) && roll(region.Probability, random)) return position;
         if (region.Start != region.End || (region.Flags & 16)) rejected.insert(index);
@@ -52,9 +52,10 @@ std::optional<LogicPoint> TimelineScan::Find(const TimelineWindow& window, const
         if (window.LeadsOnly && !(region.Flags & 2)) continue;
         std::optional<std::uint32_t> position;
         if (region.Flags & 16) {
+            if (region.Destination == Bank::Guid{}) { rejected.erase(index); continue; }
             const auto& destination = RequireMarker(timeline.Definition, region.Destination);
             const auto end = TimelineEnd(destination.Position, destination.Duration);
-            if (window.Begin >= destination.Position && window.End < end) { rejected.erase(index); continue; }
+            if (window.Begin >= destination.Position && window.End <= end) { rejected.erase(index); continue; }
             if (!region.Trigger.Evaluate(parameter, window.Stopping)) { rejected.erase(index); continue; }
             if (window.Begin < destination.Position) position = candidate(index, window.Begin, std::min(window.End, destination.Position), random);
             if (!position && window.End > end) position = candidate(index, std::max(window.Begin, end), window.End, random);

@@ -614,4 +614,132 @@ void CheckMultiPlayback() {
     empty.Start({}, {});
     if (empty.IsPlaying()) throw std::runtime_error("Empty playlist remained active");
     empty.Stop(true, 0);
+    // A trigger condition becoming false cuts an async instrument only when Cut (Flags & 1) is set.
+    for (const bool cutFlag : {false, true}) {
+        Project project{};
+        project.Id[0] = 61;
+        const Bank::Guid param{70};
+        const Bank::Guid instId{71};
+        auto& gateParam = project.Parameters[param];
+        gateParam.Id = param;
+        gateParam.Name = "gate";
+        gateParam.Maximum = 1;
+        const auto word = [](std::uint32_t value) {
+            return std::string{static_cast<char>(value), static_cast<char>(value >> 8), static_cast<char>(value >> 16), static_cast<char>(value >> 24)};
+        };
+        auto& inst = project.Instruments[instId];
+        inst.Definition = {instId, SilenceInstrument{7.0f}};
+        inst.Settings.Properties = {{0, 0.0f}, {1, 0.0f}, {8, 100.0f}};
+        inst.Settings.LoopCount = -1;
+        inst.Settings.Flags = cutFlag ? 1u : 0u;
+        inst.Settings.MaximumInstances = 1;
+        inst.Settings.Trigger = Condition(word(0x11) + std::string(param.begin(), param.end()) + word(0x2310) + word(0x3f000000));
+        Library condLibrary;
+        condLibrary.Load(project);
+        SourceLibrary condSources(condLibrary);
+        AutomationBindings condBindings(condLibrary, Event{});
+        PlaylistState condPlaylists(condLibrary);
+        Audio::Mixer condMixer(1000);
+        TestData::EventControl condCommands;
+        InstrumentFactory condFactory(condLibrary, condSources, condBindings, condPlaylists, [] { return 0.5f; }, 1000,
+            [&](const auto&) -> Audio::Mixer& { return condMixer; },
+            [](auto&&...) -> std::unique_ptr<IEventVoice> { throw std::runtime_error("Unexpected nested event"); }, condCommands);
+        EventInstruments condScheduled(condLibrary, condBindings, condFactory, [] { return 0.5f; }, [](auto tick, auto, auto) { return tick; });
+        float gateValue = 1.0f;
+        AutomationInput input{};
+        input.Parameters = [&](const Bank::Guid&) { return gateValue; };
+        condScheduled.Activate({1, 0, false}, instId, 0, input, 0);
+        condScheduled.Update(input, 0);
+        std::array<float, 14> condOut{};
+        condMixer.Render(condOut.data(), 3);
+        gateValue = 0.0f;
+        condScheduled.Update(input, 144);
+        if (cutFlag) {
+            if (condMixer.FramesUntilNextEnd().has_value()) throw std::runtime_error("Cut-flagged async instrument was not stopped when trigger condition cleared");
+        } else {
+            if (condMixer.FramesUntilNextEnd() != 4) throw std::runtime_error("Non-cut async instrument was cut off when trigger condition cleared");
+            condMixer.Render(condOut.data(), 4);
+            condScheduled.Update(input, 336);
+            if (condScheduled.IsPlaying()) throw std::runtime_error("Non-cut async instrument kept looping after trigger condition cleared");
+        }
+    }
+    // Zero-probability instruments must never trigger, even when random() returns 0.
+    {
+        Project project{};
+        project.Id[0] = 62;
+        const Bank::Guid zeroId{72};
+        auto& zeroInst = project.Instruments[zeroId];
+        zeroInst.Definition = {zeroId, SilenceInstrument{7.0f}};
+        zeroInst.Settings.Properties = {{0, 0.0f}, {1, 0.0f}, {8, 0.0f}};
+        zeroInst.Settings.MaximumInstances = 1;
+        Library probLibrary;
+        probLibrary.Load(project);
+        SourceLibrary probSources(probLibrary);
+        AutomationBindings probBindings(probLibrary, Event{});
+        PlaylistState probPlaylists(probLibrary);
+        Audio::Mixer probMixer(1000);
+        TestData::EventControl probCommands;
+        InstrumentFactory probFactory(probLibrary, probSources, probBindings, probPlaylists, [] { return 0.0f; }, 1000,
+            [&](const auto&) -> Audio::Mixer& { return probMixer; },
+            [](auto&&...) -> std::unique_ptr<IEventVoice> { throw std::runtime_error("Unexpected nested event"); }, probCommands);
+        EventInstruments probScheduled(probLibrary, probBindings, probFactory, [] { return 0.0f; }, [](auto tick, auto, auto) { return tick; });
+        probScheduled.Activate({1, 0, false}, zeroId, 0, {}, 0);
+        probScheduled.Update({}, 0);
+        if (probScheduled.IsPlaying()) throw std::runtime_error("Zero-probability instrument triggered when random() returned 0");
+    }
+    // SelectionMode == 0 locks a single MultiPlayback's repeats to one entry without
+    // permanently freezing a shared PlaylistCursor for subsequent playbacks.
+    {
+        Project project{};
+        project.Id[0] = 63;
+        const Bank::Guid multiId{80}, childA{81}, childB{82}, childC{83};
+        for (const auto& cid : {childA, childB, childC}) {
+            auto& child = project.Instruments[cid];
+            child.Definition = {cid, SilenceInstrument{1.0f}};
+            child.Settings.Properties = {{0, 0.0f}, {1, 0.0f}, {8, 100.0f}};
+        }
+        auto& multi = project.Instruments[multiId];
+        multi.Definition = {multiId, MultiInstrument{std::nullopt}};
+        multi.Settings.Properties = {{0, 0.0f}, {1, 0.0f}, {8, 100.0f}};
+        multi.Variants = Playlist{3, 0, {{childA, 1}, {childB, 1}, {childC, 1}}};
+        Library selLibrary;
+        selLibrary.Load(project);
+        SourceLibrary selSources(selLibrary);
+        AutomationBindings selBindings(selLibrary, Event{});
+        PlaylistState selGlobal(selLibrary);
+        PlaylistState selFirst(selLibrary, selGlobal);
+        PlaylistState selSecond(selLibrary, selGlobal);
+        std::vector<Bank::Guid> pickedFirst, pickedSecond;
+        auto runSelection = [&](PlaylistState& state, std::vector<Bank::Guid>& picked) {
+            Audio::Mixer mixer(1000);
+            MultiPlayback playback(selLibrary, multiId, selBindings, [] { return 0.0f; }, state.Acquire(multiId),
+                [&](const Bank::Guid& cid) {
+                    picked.push_back(cid);
+                    return std::make_unique<SoundPlayback>(selLibrary, selSources, mixer, cid, selBindings, [] { return 0.0f; }, 1000);
+                });
+            playback.Start({0, 0, 2}, {});
+            std::array<float, 2> out{};
+            unsigned pos = 0;
+            while (playback.IsPlaying() && pos < 20) {
+                mixer.Render(out.data(), 1);
+                playback.Update({}, ++pos);
+            }
+        };
+        runSelection(selFirst, pickedFirst);
+        runSelection(selSecond, pickedSecond);
+        if (pickedFirst != std::vector<Bank::Guid>{childA, childA, childA}
+            || pickedSecond != std::vector<Bank::Guid>{childB, childB, childB}) {
+            throw std::runtime_error("SelectionMode == 0 locked shared playlist cursor across playbacks");
+        }
+        project.Instruments[multiId].Variants->PlayMode = 0;
+        project.Instruments[multiId].Variants->SelectionMode = 1;
+        Library localLibrary;
+        localLibrary.Load(project);
+        PlaylistState localState(localLibrary);
+        auto c1 = localState.Acquire(multiId);
+        auto c2 = localState.Acquire(multiId);
+        if (c1 == c2 || c1->Advance(0) != 0 || c2->Advance(0) != 0) {
+            throw std::runtime_error("Local-scope sequential playlist did not start fresh per playback");
+        }
+    }
 }
