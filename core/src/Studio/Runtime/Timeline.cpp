@@ -234,7 +234,15 @@ std::optional<std::uint64_t> EventState::NextBoundary() const {
 }
 void EventState::StartEvent(const Bank::Guid& event) {
     auto context = Context;
-    Context->Commands.push_back([context, event] { auto instance = context->Create(event); instance->Start(); });
+    Context->Commands.push_back([context, event] {
+        try {
+            auto instance = context->Create(event);
+            instance->Start();
+        } catch (const FormatError& error) {
+            if (!context->EventError) throw;
+            context->EventError(event, error.what());
+        }
+    });
 }
 void EventState::StopEvents(const Bank::Guid& event, bool immediate) {
     auto context = Context;

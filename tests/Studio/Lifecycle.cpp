@@ -242,11 +242,34 @@ void checkParameterTempo() {
     render(system, 24000);
     require(std::abs(event->GetDetails().Parameters.GetValue(parameter) - 5) < 0.05f, "Synced parameter ignored a tempo change of the timeline");
 }
+void checkFailedStartCommand() {
+    auto project = makeProject(false);
+    const Bank::Guid command{70}, caller{71}, missing{72};
+    auto& instrument = project.Instruments[command];
+    instrument = tone(command, "");
+    instrument.Definition.Source = CommandInstrument{4, missing, 0};
+    instrument.Settings.Properties = {{2, 0.f}, {8, 100.f}};
+    auto& event = project.Events[caller].Definition;
+    event = project.Events.at(eventId).Definition;
+    event.Id = caller;
+    event.Instruments = {command};
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    system.SetProgrammerSoundFactory(constant(500));
+    Bank::Guid failed{};
+    system.GetContext().EventError = [&](const Bank::Guid& id, const char*) { failed = id; };
+    auto other = system.CreateInstance(eventId);
+    other->Start();
+    system.CreateInstance(caller)->Start();
+    require(render(system, 80) > 0, "Other events fell silent");
+    require(failed == missing && other->IsPlaying(), "A failed start command was not reported for its event");
+}
 }
 void CheckLifecycle() {
     std::string failures;
     for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, 
-             checkParameterRelease, checkParameterTempo}) {
+             checkParameterRelease, checkParameterTempo, checkFailedStartCommand}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }
