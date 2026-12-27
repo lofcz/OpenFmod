@@ -16,7 +16,7 @@ EventRouting::~EventRouting() {
 }
 EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile)
     : Context(std::move(context)), Model(Context->Resources.Retain<PropertyModel<Event>>(event)),
-      Parameters(Context->Resources, Model->Definition, Context->Globals), Bindings(Context->GetAutomationBindings(Model->Definition)),
+      Parameters(Context->Resources, Model->Definition, Context->Globals, [this] { return Context->Random(); }), Bindings(Context->GetAutomationBindings(Model->Definition)),
       Playlists(Context->Resources, Context->Playlists) {
     BankId = Context->Resources.GetOwner<PropertyModel<Event>>(event)->Id;
     const auto& definition = Model->Definition;
@@ -239,6 +239,7 @@ void EventState::Stop(bool immediate) {
     const auto tick = clockTick();
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
     if (!immediate && EventProperties) EventProperties->Release(mixMilliseconds());
+    if (!immediate) Parameters.Release();
     if (!immediate) for (auto& entry : mix) entry.second->Release(mixMilliseconds());
     if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
     // While the event's own levels fade, its timeline and instruments go on,

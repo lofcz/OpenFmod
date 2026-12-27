@@ -168,6 +168,7 @@ void EventState::Update() {
             }
         }
     }
+    if (Timeline) Parameters.SetTempo(TempoAt(Timeline->Definition.Tempo, Position), Position);
     collectMarkers(now);
     applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;

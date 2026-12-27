@@ -61,6 +61,30 @@ void addFade(Project& project, float milliseconds) {
     volume.Modulators = {modulator};
     project.Buses.at(eventBus).Properties.emplace(0, volume);
 }
+// A parameter from 0 to 10 whose value a modulator moves.
+Bank::Guid addModulated(Project& project, Modulation modulation, float initial) {
+    const Bank::Guid parameter{30}, layout{31}, mapping{32}, modulator{33};
+    project.Mappings.emplace(mapping, Mapping(mapping, {{0.f, 0.f}, {1.f, 10.f}}));
+    modulation.Id = modulator;
+    modulation.Owner = parameter;
+    modulation.PropertyId = 2;
+    project.Modulators[modulator].Definition = modulation;
+    Property value{};
+    value.Id = 2;
+    value.Resolution = 2;
+    value.MappingId = mapping;
+    value.Modulators = {modulator};
+    auto& model = project.Parameters[parameter];
+    model.Id = parameter;
+    model.Name = "modulated";
+    model.Maximum = 10;
+    model.Default = initial;
+    model.Properties.emplace(2, value);
+    project.ParameterLayouts[layout].Id = layout;
+    project.ParameterLayouts[layout].ParameterId = parameter;
+    project.Events.at(eventId).Definition.ParameterLayouts.push_back(layout);
+    return parameter;
+}
 ProgrammerSoundFactory constant(std::uint64_t frames) {
     return [frames](const std::string&) {
         auto pcm = std::make_shared<Audio::PcmData>();
@@ -158,10 +182,71 @@ void checkTransitionPosition() {
     render(system, 60);
     require(event->GetTimelinePosition() == 48000 + 10 * 48, "The transition missed its destination");
 }
+void checkParameterRandom() {
+    auto project = makeProject(false);
+    Modulation modulation;
+    modulation.Parameters = RandomModulation{100};
+    const auto parameter = addModulated(project, modulation, 5);
+    System system(1000);
+    system.LoadBank(std::move(project));
+    system.SetProgrammerSoundFactory(constant(100));
+    auto first = system.CreateInstance(eventId);
+    auto second = system.CreateInstance(eventId);
+    first->Start();
+    second->Start();
+    require(first->GetDetails().Parameters.GetValue(parameter) != second->GetDetails().Parameters.GetValue(parameter),
+        "Every instance drew the same random parameter value");
+}
+void checkParameterRelease() {
+    auto project = makeProject(false);
+    addFade(project, 500);
+    Modulation modulation;
+    Envelope envelope{};
+    envelope.Initial = envelope.Peak = envelope.Sustain = 50;
+    envelope.ReleaseMilliseconds = 100;
+    modulation.Parameters = envelope;
+    const auto parameter = addModulated(project, modulation, 0);
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    system.SetProgrammerSoundFactory(constant(5000));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 64);
+    require(std::abs(event->GetDetails().Parameters.GetValue(parameter) - 5) < 1e-3f, "Parameter envelope did not hold");
+    event->Stop(false);
+    render(system, 200);
+    require(event->GetState() == PlaybackState::Stopping && event->GetDetails().Parameters.GetValue(parameter) == 0,
+        "Stopping an event did not release its parameter envelope");
+}
+void checkParameterTempo() {
+    auto project = makeProject(true);
+    project.Timelines[timelineId].Definition.Tempo = {{{}, 4, 4, 0, 240}, {{}, 4, 4, 6000, 60}};
+    project.Timelines[timelineId].Definition.Markers.push_back({{60}, 96000, "end", 0});
+    Modulation modulation;
+    Oscillator saw{};
+    saw.Waveform = 3;
+    saw.Sync = 1;
+    saw.Rate = 2;
+    saw.Depth = 100;
+    saw.Direction = 100;
+    modulation.Parameters = saw;
+    const auto parameter = addModulated(project, modulation, 0);
+    System system(48000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 6000);
+    require(std::abs(event->GetDetails().Parameters.GetValue(parameter) - 2.5f) < 0.05f, "Synced parameter ran at a wrong tempo");
+    render(system, 24000);
+    require(std::abs(event->GetDetails().Parameters.GetValue(parameter) - 5) < 0.05f, "Synced parameter ignored a tempo change of the timeline");
+}
 }
 void CheckLifecycle() {
     std::string failures;
-    for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition}) {
+    for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, 
+             checkParameterRelease, checkParameterTempo}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }
