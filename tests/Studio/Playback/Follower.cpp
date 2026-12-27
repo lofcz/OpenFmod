@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Bus/Graph.hpp"
+#include "OpenFmod/Studio/Modulation/Runtime/FollowerState.hpp"
 #include "OpenFmod/Audio/PcmSource.hpp"
 #include "../../Data/Bank.hpp"
 #include <cmath>
@@ -76,4 +77,14 @@ void CheckEffectFollower() {
     if (std::abs(output.back() - 1) > 0.00001f) throw std::runtime_error("Follower used audio before its first meter block");
     graph.Render(output.data(), 64);
     if (std::abs(output.back() - std::pow(10.f, -12.f / 20)) > 0.00001f) throw std::runtime_error("Sidechain follower did not automate its effect parameter");
+    Studio::EnvelopeFollower wide;
+    wide.MinimumDecibels = -100;
+    wide.MaximumDecibels = 0;
+    wide.AttackMilliseconds = 0;
+    wide.ReleaseMilliseconds = 0;
+    Studio::FollowerState quietFollower(wide);
+    if (quietFollower.ProcessLevel(0, 1) != 0) throw std::runtime_error("Zero follower amplitude did not map to silence");
+    if (quietFollower.ProcessLevel(1, 1) != 1 || quietFollower.ProcessLevel(0, 1) != 0) {
+        throw std::runtime_error("Follower did not release to silence below -80 dB");
+    }
 }

@@ -71,7 +71,8 @@ float AutomationResolver::Resolve(float base, const std::vector<AutomationValue>
 }
 float AutomationResolver::Modulate(float base, const std::vector<ModulationValue>& values) const {
     if (!std::isfinite(base)) throw FormatError("Nonfinite modulation base value");
-    auto sum = type == AutomationType::Normal && mapping ? mapping->Inverse(base) : base;
+    auto sum = type == AutomationType::Normal && mapping ? mapping->Inverse(base)
+        : type == AutomationType::Volume && !values.empty() && base <= -80 ? std::numeric_limits<float>::lowest() : base;
     float multiplier = 1;
     for (const auto& entry : values) {
         if (!std::isfinite(entry.Value)) throw FormatError("Nonfinite modulation contribution");

@@ -20,7 +20,7 @@ void BusGraph::updateEffects(std::size_t frames) {
     const bool refresh = effectsDirty || registryRevision != library.GetRevision();
     effectsDirty = true;
     for (auto& [identity, node] : nodes) {
-        if (node.EffectProperties.empty()) continue;
+        if (!refresh && node.EffectProperties.empty()) continue;
         // Scoped effects may have been updated externally by the owning event.
         bool changed = refresh;
         for (auto& [id, properties] : node.EffectProperties) {

@@ -32,6 +32,10 @@ void BusGraph::SetPaused(std::uint64_t scope, bool paused) {
     for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node)
         graph.SetPaused(node->second.AudioId, paused);
 }
+void BusGraph::SetSilent(std::uint64_t scope, bool silent) {
+    for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node)
+        graph.SetSilent(node->second.AudioId, silent);
+}
 void BusGraph::RemoveScope(std::uint64_t scope) {
     if (!scopes.count(scope)) throw FormatError("Unknown bus scope");
     for (const auto& [id, child] : scopes) {

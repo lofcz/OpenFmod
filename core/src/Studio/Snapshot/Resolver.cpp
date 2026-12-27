@@ -43,8 +43,7 @@ float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContributi
     while (begin < sorted.size()) {
         auto end = begin + 1;
         while (end < sorted.size() && sorted[end]->Priority == sorted[begin]->Priority) ++end;
-        const bool additive = sorted[begin]->Additive && type == AutomationType::Volume;
-        const auto apply = [&](float value, float weight) {
+        const auto apply = [&](float value, float weight, bool additive) {
             result = interpolate(result, additive ? result * value : value, weight);
         };
         // Keep weighted endpoints exact during fades. Rounding the product
@@ -52,18 +51,30 @@ float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContributi
         double sum = 0;
         double total = 0;
         float maximum = 0;
+        bool averageAdditive = false;
+        const auto flush = [&] {
+            if (total > 0) apply(static_cast<float>(sum / total), maximum, averageAdditive);
+            sum = 0;
+            total = 0;
+            maximum = 0;
+        };
         for (auto index = begin; index < end; ++index) {
             const auto& value = *sorted[index];
             const float weight = value.Intensity * 0.01f;
             const float target = toLinear(value.Value);
-            if (value.Resolution == SnapshotResolution::Replace) apply(target, weight);
-            else {
+            const bool additive = value.Additive && type == AutomationType::Volume;
+            if (value.Resolution == SnapshotResolution::Replace) {
+                flush();
+                apply(target, weight, additive);
+            } else {
+                if (total > 0 && additive != averageAdditive) flush();
+                averageAdditive = additive;
                 sum += static_cast<double>(target) * weight;
                 total += weight;
                 maximum = std::max(maximum, weight);
             }
         }
-        if (total > 0) apply(static_cast<float>(sum / total), maximum);
+        flush();
         begin = end;
     }
     return fromLinear(result);

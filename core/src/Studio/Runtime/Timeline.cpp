@@ -11,12 +11,12 @@ void EventState::plan() {
     if (!plans.empty() && clock < planTick + block) return;
     Plan next{plans.empty() ? 0 : block ? planHorizon : clock, {}};
     for (const auto& parameter : planParameters) next.Values.push_back(Parameters.GetValue(parameter));
-    planTick = clock;
-    planHorizon = clock + ahead;
+    if (plans.empty() || !block) planTick = clock;
+    else planTick += ((clock - planTick) / block) * block;
+    planHorizon = planTick + ahead;
     if (plans.empty() || plans.back().Values != next.Values) plans.push_back(std::move(next));
 }
-void EventState::advance(std::uint32_t ticks, std::uint64_t clock, bool released) {
-    auto tick = localTick();
+void EventState::advance(std::uint64_t tick, std::uint32_t ticks, std::uint64_t clock, bool released) {
     auto now = static_cast<double>(clock);
     const auto parameter = [this](const Bank::Guid& id) {
         const auto found = std::find(planParameters.begin(), planParameters.end(), id);
@@ -28,6 +28,7 @@ void EventState::advance(std::uint32_t ticks, std::uint64_t clock, bool released
         if (plans.size() > 1) count = static_cast<std::uint32_t>(std::clamp(std::ceil((static_cast<double>(plans[1].From) - now) * timelineRate), 1.0, static_cast<double>(ticks)));
         Transport->Advance(count, parameter, [this] { return Context->Random(); }, [this, &tick, released](const auto& span) {
             spans.push_back({tick, span});
+            plannedTransitioning = span.Sequence != nullptr && span.SequencePosition + span.Duration < span.Sequence->Duration;
             if (!released) {
                 Schedule->Process(span, scheduledActions);
                 for (const auto& action : scheduledActions) actions.push_back({tick + action.Delay, action});
@@ -39,9 +40,29 @@ void EventState::advance(std::uint32_t ticks, std::uint64_t clock, bool released
     }
 }
 void EventState::Prepare(std::uint32_t ticks) {
-    if (pausedAt || !Transport || !ticks || State == PlaybackState::Stopped) return;
+    if (pausedAt || State == PlaybackState::Stopped) return;
+    needsPrepare = false;
+    // The master mixer's pitch includes both the event and its bus ancestors.
+    // Carry fractional ticks across render blocks and changes of speed.
+    if (Routing) timelineRate = Context->Buses.GetMixer(Model->Definition.MasterBus, Routing->Scope).GetPitch();
+    if (!Transport || !ticks) return;
     plan();
     auto clock = clockTick();
+    // Do not advance the transport past a scheduled pause or delayed seek
+    // within this render chunk, so no unconsumed spans or actions leak past it.
+    for (const auto& change : holdChanges) {
+        if (!change.Value) continue;
+        const auto nowGlobal = Context->Clock.GetTick();
+        if (change.Tick <= nowGlobal) return;
+        const auto limit = change.Tick - nowGlobal;
+        if (limit < ticks) ticks = static_cast<std::uint32_t>(limit);
+        break;
+    }
+    if (jump) {
+        if (jump->Tick <= clock) return;
+        const auto limit = jump->Tick - clock;
+        if (limit < ticks) ticks = static_cast<std::uint32_t>(limit);
+    }
     if (held()) {
         const auto wait = heldUntil - clock;
         if (wait >= ticks) return;
@@ -52,22 +73,24 @@ void EventState::Prepare(std::uint32_t ticks) {
     // automation. Do not enter a new transition or schedule any more of them.
     const bool released = State == PlaybackState::Stopping && !fading && !cutTick;
     if (released && !Timeline->Transitions.empty()) return;
-    // The master mixer's pitch includes both the event and its bus ancestors.
-    // Carry fractional ticks across render blocks and changes of speed.
-    if (Routing) timelineRate = Context->Buses.GetMixer(Model->Definition.MasterBus, Routing->Scope).GetPitch();
     const auto scaled = std::floor(elapsed + ticks * timelineRate) - std::floor(elapsed);
     if (scaled > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline advance overflow");
-    ticks = static_cast<std::uint32_t>(scaled);
-    if (!ticks) return;
     const auto begin = localTick();
-    spans.clear();
-    advance(ticks, clock, released);
+    spans.erase(std::remove_if(spans.begin(), spans.end(),
+        [begin](const Span& span) { return span.Tick + span.Value.Duration <= begin; }), spans.end());
+    const auto target = begin + static_cast<std::uint64_t>(scaled);
+    const auto startTick = std::max(begin, plannedUntil);
+    if (target <= startTick) return;
+    const auto advanceTicks = static_cast<std::uint32_t>(target - startTick);
+    const auto already = startTick - begin;
+    const auto advanceClock = clock + static_cast<std::uint64_t>(std::floor(static_cast<double>(already) / timelineRate));
+    advance(startTick, advanceTicks, advanceClock, released);
     plannedPosition = Transport->GetPosition();
-    plannedUntil = begin + ticks;
+    plannedUntil = target;
 }
 void EventState::Update() {
     if (cutTick && *cutTick <= Context->Clock.GetTick()) return Stop(true);
-    applyHolds();
+    if (pausedAt) applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
     const auto clock = clockTick();
     const auto delta = clock - updated;
@@ -78,25 +101,38 @@ void EventState::Update() {
     const auto now = localTick();
     // Seek speeds and snapshots still use elapsed unpaused real time.
     Parameters.Advance(static_cast<double>(delta) / 48000);
-    const auto milliseconds = static_cast<double>(clock - started) / 48;
-    if (now >= plannedUntil) Position = plannedPosition;
-    else for (const auto& span : spans) if (span.Tick <= now && now < span.Tick + span.Value.Duration) {
-        const TimelineCursor* cursor = &span.Value.Cursors[0];
-        for (std::size_t index = 0; index < span.Value.Count; ++index) {
-            if (span.Value.Cursors[index].Role == TimelineRole::Destination) cursor = &span.Value.Cursors[index];
+    bool transitioning = false;
+    if (now >= plannedUntil) {
+        Position = plannedPosition;
+        transitioning = plannedTransitioning;
+    } else {
+        for (const auto& span : spans) {
+            if (span.Tick > now) break;
+            const auto step = static_cast<std::uint32_t>(std::min<std::uint64_t>(now - span.Tick, span.Value.Duration));
+            const TimelineCursor* cursor = nullptr;
+            for (std::size_t index = 0; index < span.Value.Count; ++index) {
+                const auto& candidate = span.Value.Cursors[index];
+                if (candidate.Role == TimelineRole::Destination) { cursor = &candidate; break; }
+                if (candidate.Role != TimelineRole::Transition && !cursor) cursor = &candidate;
+            }
+            if (cursor) Position = cursor->Position + (cursor->Advancing ? step : 0);
+            if (now < span.Tick + span.Value.Duration) {
+                transitioning = span.Value.Sequence != nullptr;
+                break;
+            }
         }
-        Position = cursor->Position + (cursor->Advancing ? static_cast<std::uint32_t>(now - span.Tick) : 0);
-        break;
     }
+    applyHolds();
+    if (pausedAt || State == PlaybackState::Stopped) return;
     if (jump && clock >= jump->Tick) return Seek(jump->Position);
     updateCursors(now);
     sampleBlock();
     const auto input = Input();
-    const auto mixed = input.Held(mixMilliseconds());
+    const auto mixed = sampledMixMilliseconds;
     updateMix(input, mixed);
     if (held()) {
-        if (Snapshot) Snapshot->Update(input, milliseconds);
-        if (State == PlaybackState::Stopping && mixFinished(mixed)) Stop(true);
+        if (Snapshot) Snapshot->Update(input, sampledSnapshotMilliseconds);
+        if (State == PlaybackState::Stopping && !cutTick && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) Stop(true);
         return;
     }
     auto audioPlaying = Instruments->Update(input, now);
@@ -108,16 +144,19 @@ void EventState::Update() {
         else Instruments->Deactivate(action.Trigger, now);
         audioPlaying = Instruments->Update(input, now);
     }
-    if (Snapshot) Snapshot->Update(input, milliseconds);
+    if (Snapshot) Snapshot->Update(input, sampledSnapshotMilliseconds);
     if (State != PlaybackState::Stopping) State = Transport && Transport->IsSustaining() ? PlaybackState::Sustaining : PlaybackState::Playing;
     const bool audioFinished = !audioPlaying;
     const bool mayFinish = (Model->Definition.Flags & 2) == 0 || ending;
-    if (State != PlaybackState::Stopping && mayFinish && audioFinished && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
+    if (State != PlaybackState::Stopping && mayFinish && audioFinished && !transitioning && Position >= duration && State != PlaybackState::Sustaining) Stop(false);
     if (fading && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
         Stop(true);
         return;
     }
-    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) State = PlaybackState::Stopped;
+    if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
+        State = PlaybackState::Stopped;
+        SetVirtual(false);
+    }
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (State == PlaybackState::Stopped) return {};

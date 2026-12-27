@@ -33,10 +33,18 @@ std::uint64_t EventState::blockLag() const {
     return block && now > blockOrigin ? (now - blockOrigin) % block : 0;
 }
 void EventState::sampleBlock() {
-    const auto begin = Context->Clock.GetTick() - blockLag();
+    const auto lag = blockLag();
+    const auto begin = Context->Clock.GetTick() - lag;
     if (sampledBlock != begin) {
         sampledBlock = begin;
         sampledPosition = Position;
+        const auto nowMix = mixMilliseconds();
+        const auto blockMix = std::max(0.0, nowMix - static_cast<double>(lag) * timelineRate / 48);
+        sampledMixMilliseconds = std::max(sampledMixMilliseconds, blockMix);
+        const auto elapsedTicks = clockTick() - started;
+        const auto blockSnap = static_cast<double>(elapsedTicks > lag ? elapsedTicks - lag : 0) / 48;
+        sampledSnapshotMilliseconds = std::max(sampledSnapshotMilliseconds, blockSnap);
+        sampledLocalTick = localTick();
         sampledCursors.clear();
     }
     // A pass that begins within the block stands where it was first seen.

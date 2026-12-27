@@ -21,7 +21,9 @@ void BusGraph::applySnapshots(Node& node) {
     node.BasePitch = PitchRatio(levels.PitchSemitones);
     graph.SetGain(node.AudioId, node.Gain());
     graph.SetPitch(node.AudioId, node.BasePitch * node.UserPitch);
-    for (const auto& [id, effect] : node.EffectModels) {
+    for (const auto& entry : node.EffectModels) {
+        const auto& id = entry.first;
+        const auto& effect = entry.second;
         snapshots.ValidateTarget(id, [&](auto property) {
             return property >= 1000 && property - 1000 < effect->Parameters.size()
                 && std::holds_alternative<float>(effect->Parameters[property - 1000]);

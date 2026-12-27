@@ -28,22 +28,27 @@ void PropertySet::Update(const AutomationInput& input, double milliseconds) {
 bool PropertySet::UpdateChanged(const AutomationInput& input, double milliseconds) {
     // Within a mix block the same inputs come many times. The time may differ
     // by the rounding of its subtraction.
-    if (input.Revision && !baseChanged && evaluated.Revision == input.Revision && evaluated.Tick == input.Tick
-        && std::abs(evaluated.Milliseconds - milliseconds) < 1e-9 * (1 + milliseconds) && evaluated.Tempo == input.Tempo && evaluated.Stopping == input.Stopping) return false;
-    evaluated = {input.Revision, input.Tick, milliseconds, input.Tempo, input.Stopping};
+    if (input.Revision && input.Blend.Mode == TransitionBlend::None && !baseChanged
+        && evaluated.Revision == input.Revision && evaluated.Tick == input.Tick
+        && std::abs(evaluated.Milliseconds - milliseconds) < 1e-9 * (1 + milliseconds)
+        && evaluated.Tempo == input.Tempo && evaluated.Stopping == input.Stopping) return false;
+    evaluated = {};
     bool changed = baseChanged;
     if (baseChanged) {
         for (auto& entry : entries) if (entry.Automation == automated.size()) entry.Value = entry.Base;
         baseChanged = false;
+        modified = true;
     }
     for (auto& active : automated) {
         auto& entry = entries[active.EntryIndex];
         const auto result = active.Instance.Evaluate(entry.Base, input, milliseconds);
         if (!std::isfinite(result)) throw FormatError("Nonfinite automated property");
-        changed |= entry.Value != result || std::signbit(entry.Value) != std::signbit(result);
+        const bool updated = entry.Value != result || std::signbit(entry.Value) != std::signbit(result);
+        changed |= updated;
+        modified |= updated;
         entry.Value = result;
     }
-    modified |= changed;
+    if (input.Blend.Mode == TransitionBlend::None) evaluated = {input.Revision, input.Tick, milliseconds, input.Tempo, input.Stopping};
     return changed;
 }
 float PropertySet::Get(std::uint32_t id) const {

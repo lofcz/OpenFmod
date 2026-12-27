@@ -24,15 +24,21 @@ float EventState::EntryPriority(StealingMode mode) {
     if (mode != StealingMode::Quietest || !Routing) return StealPriority(mode);
     initializeMix();
     MixPrepared = true;
-    Position = 0;
+    Position = sampledPosition = 0;
     automationCursor = {};
+    controllerOverrides.clear();
+    ending = false;
+    sampledBlock.reset();
     updateMix(Input(), 0);
     return Context->Buses.Audibility(Routing->Scope, false);
 }
 void EventState::SetVirtual(bool value) {
     if (Virtual == value) return;
     Virtual = value;
-    if (Routing) Context->Buses.SetMuted(Model->Definition.MasterBus, value, Routing->Scope);
+    if (Routing) {
+        Context->Buses.SetMuted(Model->Definition.MasterBus, value, Routing->Scope);
+        Context->Buses.SetSilent(Routing->Scope, value);
+    }
 }
 bool RuntimeContext::Admit(EventInstance& event) {
     auto& state = *event.state;
@@ -88,7 +94,9 @@ void RuntimeContext::Virtualize() {
         && event->state->Model->Definition.Stealing == StealingMode::Virtualize) limited[event->GetId()].push_back(std::move(event));
     for (auto& [id, instances] : limited) {
         const auto places = instances.front()->state->Model->Definition.MaximumInstances;
-        if (instances.size() > places) {
+        if (!places) {
+            for (const auto& event : instances) event->state->SetVirtual(true);
+        } else if (instances.size() > places) {
             std::vector<std::pair<float, std::uint64_t>> order;
             for (const auto& event : instances) order.emplace_back(event->state->StealPriority(StealingMode::Quietest), event->state->LaunchOrder);
             std::sort(order.rbegin(), order.rend());

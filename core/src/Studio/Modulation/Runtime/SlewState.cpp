@@ -20,7 +20,7 @@ float SlewState::GetValue() const {
 float SlewState::Process(float target, double seconds) {
     if (!std::isfinite(target) || !std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid slew input");
     if (!initialized) Reset(target);
-    if (target == value) return value;
+    if (target == value && remainder == 0) return value;
     const float current = value + remainder;
     const float origin = mapping ? mapping->Inverse(current) : current;
     const float destination = mapping ? mapping->Inverse(target) : target;

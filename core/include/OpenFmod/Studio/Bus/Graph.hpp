@@ -20,6 +20,7 @@ public:
     std::uint64_t CreateScope(const Event& event, std::uint64_t parentScope = 0, std::optional<Bank::Guid> input = {}, EventCreationProfile* profile = nullptr);
     void RemoveScope(std::uint64_t scope);
     void SetPaused(std::uint64_t scope, bool paused);
+    void SetSilent(std::uint64_t scope, bool silent);
     std::vector<std::shared_ptr<PropertySet>> BindEffects(std::uint64_t scope,
         std::shared_ptr<const AutomationBindings> bindings, const std::function<float()>& random);
     std::uint64_t Resolve(const Bank::Guid& bus, std::uint64_t scope = 0);

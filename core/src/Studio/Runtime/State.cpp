@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <set>
 namespace OpenFmod::Studio {
 EventRouting::EventRouting(BusGraph& graph, const Event& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile)
     : Graph(graph), Parent(std::move(parent)), Scope(graph.CreateScope(event, Parent ? Parent->Scope : 0, input, profile)) {}
@@ -45,12 +46,15 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
         });
 }
 AutomationInput EventState::Input() const {
+    const auto now = localTick();
+    const double lag = sampledBlock && now > sampledLocalTick ? static_cast<double>(now - sampledLocalTick) / 48 : 0.0;
     return {sampledPosition, [this](const auto& id) { return Parameters.GetValue(id); }, {},
         [this](const auto& id) { return controllerBlend(id, automationCursor); }, ending,
-        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, static_cast<double>(blockLag()) * timelineRate / 48,
+        Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, lag,
         automationCursor.Sequence || !controllerOverrides.empty() ? 0 : ParameterState::Revision()};
 }
-void EventState::Start(const SoundStart& position) {
+void EventState::Start(const SoundStart& position) { start(position, false, false); }
+void EventState::start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride) {
     if (!Available) throw FormatError("Event bank has been unloaded");
     if (!std::isfinite(position.OffsetPercent) || position.OffsetPercent < 0 || position.OffsetPercent > 100 || position.Repeats < -1) throw FormatError("Invalid event start position");
     Stop(true);
@@ -68,13 +72,18 @@ void EventState::Start(const SoundStart& position) {
     started = updated = clockTick();
     timelineRate = 1;
     elapsed = heldElapsed = 0;
-    heldUntil = started + (nested ? 0 : Context->GetStartDelay(Model->Definition.Id));
+    heldUntil = started + delayOverride.value_or(nested ? 0 : Context->GetStartDelay(Model->Definition.Id));
     plannedUntil = started;
+    plannedTransitioning = false;
+    needsPrepare = true;
     const auto offset = static_cast<double>(position.OffsetTicks) + static_cast<double>(duration) * position.OffsetPercent / 100;
     if (offset > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline offset overflow");
     Position = plannedPosition = sampledPosition = static_cast<std::uint32_t>(offset);
     if (!nested) blockOrigin = Context->Clock.GetTick();
     sampledBlock.reset();
+    sampledMixMilliseconds = 0;
+    sampledSnapshotMilliseconds = 0;
+    sampledLocalTick = started;
     sampledCursors.clear();
     if (Timeline) {
         Transport = std::make_unique<TimelineTransport>(*Timeline);
@@ -101,8 +110,33 @@ void EventState::Start(const SoundStart& position) {
     MixPrepared = false;
     SetVirtual(false);
     State = PlaybackState::Playing;
+    bool parentPaused = false;
+    if (Routing && Routing->Parent) {
+        for (const auto& entry : Context->Events) {
+            if (auto instance = entry.lock(); instance && instance->GetDetails().Routing == Routing->Parent) {
+                parentPaused = instance->GetDetails().pausedAt.has_value();
+                break;
+            }
+        }
+    }
+    if (startHolding) {
+        holding = heldFrozen = true;
+        heldPosition = Position;
+    }
+    busFrozen = startBusFrozen;
+    parentFrozen = parentPaused;
+    freeze();
     std::size_t index = 0;
-    for (const auto& instrument : Model->Definition.Instruments) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
+    std::set<Bank::Guid> seen;
+    for (const auto& instrument : Model->Definition.Instruments) {
+        seen.insert(instrument);
+        Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
+    }
+    for (const auto& layoutId : Model->Definition.ParameterLayouts) {
+        for (const auto& instrument : Context->Resources.Require<ParameterLayout>(layoutId).Instruments) {
+            if (seen.insert(instrument).second) Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
+        }
+    }
     Update();
 }
 void EventState::Seek(std::uint32_t ticks) {
@@ -111,11 +145,8 @@ void EventState::Seek(std::uint32_t ticks) {
     const auto delay = nested ? 0 : Context->GetStartDelay(Model->Definition.Id);
     if (holding) {
         // It moves at once and waits once more when it goes on.
-        Start(position);
-        heldUntil = clockTick() + delay;
-        holding = heldFrozen = true;
-        heldPosition = Position;
-        freeze();
+        const bool frozen = busFrozen;
+        start(position, true, frozen, delay);
         return;
     }
     const auto due = jump && jump->Tick <= clockTick();
@@ -125,10 +156,7 @@ void EventState::Seek(std::uint32_t ticks) {
     }
     const bool frozen = busFrozen;
     const auto wait = held() ? heldUntil - clockTick() : 0;
-    Start(position);
-    heldUntil = clockTick() + wait;
-    SetPaused(frozen);
-    Update();
+    start(position, false, frozen, wait);
 }
 void EventState::SetPaused(bool value) {
     if (State == PlaybackState::Stopped) return;
@@ -150,20 +178,33 @@ void EventState::applyHolds() {
     }
 }
 void EventState::freeze() {
-    const bool value = busFrozen || heldFrozen;
+    const bool value = busFrozen || heldFrozen || parentFrozen;
     if (pausedAt.has_value() == value) return;
     if (value) pausedAt = Context->Clock.GetTick();
     else {
         pausedTicks += Context->Clock.GetTick() - *pausedAt;
         pausedAt.reset();
+        needsPrepare = true;
     }
-    if (Routing) Context->Buses.SetPaused(Routing->Scope, value);
+    if (Routing) {
+        Context->Buses.SetPaused(Routing->Scope, value);
+        for (const auto& entry : Context->Events) {
+            if (auto instance = entry.lock()) {
+                auto& child = instance->GetDetails();
+                if (&child != this && child.Routing && child.Routing->Parent == Routing) {
+                    child.parentFrozen = value;
+                    if (child.State != PlaybackState::Stopped) child.freeze();
+                }
+            }
+        }
+    }
 }
 void EventState::Stop(bool immediate) {
+    if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     holdChanges.clear();
     holding = heldFrozen = busFrozen = false;
+    if (immediate) parentFrozen = false;
     freeze();
-    if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
     const auto tick = clockTick();
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
     if (!immediate && EventProperties) EventProperties->Release(mixMilliseconds());
@@ -177,8 +218,9 @@ void EventState::Stop(bool immediate) {
     cutTick.reset();
     if (!immediate && !fading && (!Snapshot || !Snapshot->IsPlaying())) {
         const auto wait = nested || Context->MixBlock < 64 ? 0 : Context->MixBlock - 64;
-        if (wait) {
-            cutTick = Context->Clock.GetTick() + static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
+        const auto ticks = static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
+        if (ticks) {
+            cutTick = Context->Clock.GetTick() + ticks;
             State = PlaybackState::Stopping;
             return;
         }
@@ -191,7 +233,13 @@ void EventState::Stop(bool immediate) {
         actions.clear();
     }
     State = immediate ? PlaybackState::Stopped : PlaybackState::Stopping;
-    if (immediate) { Instruments.reset(); Snapshot.reset(); }
+    if (immediate) {
+        parentFrozen = false;
+        freeze();
+        SetVirtual(false);
+        Instruments.reset();
+        Snapshot.reset();
+    }
 }
 void EventState::End(bool cutOff) {
     if (cutOff) Stop(false);

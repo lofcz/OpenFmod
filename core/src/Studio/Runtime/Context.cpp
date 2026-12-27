@@ -100,8 +100,13 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                     for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
                         if (i > prepared + 1000) throw FormatError("Nested events contain an instantaneous start cycle");
                         dispatch(event, [&] {
-                            if (i >= prepared) event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
+                            const auto remainingTicks = static_cast<std::uint32_t>(endTick - Clock.GetTick());
+                            if (i >= prepared || event->state->NeedsPrepare()) event->state->Prepare(remainingTicks);
                             event->state->Update();
+                            for (unsigned sync = 0; sync < 4 && event->IsPlaying() && event->state->NeedsPrepare(); ++sync) {
+                                event->state->Prepare(remainingTicks);
+                                event->state->Update();
+                            }
                         });
                     }
                     prepared = Events.size();
@@ -123,6 +128,7 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                 }
                 const auto busStarted = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 Buses.SetSnapshots(snapshots);
+                Virtualize();
                 if (const auto end = Buses.PruneAndGetNextEnd()) count = std::min<std::uint64_t>(count, *end);
                 if (!count) throw FormatError("Audio render made no progress");
                 Buses.Render(stereo + frame * 2, count);
@@ -137,6 +143,7 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
         }
         for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
             dispatch(event, [&] { event->state->Update(); });
+        Virtualize();
         if (profile) profile->BusMicroseconds = std::chrono::duration_cast<std::chrono::microseconds>(busTime).count();
         snapshots.clear();
         rendering = false;

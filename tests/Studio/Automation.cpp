@@ -34,6 +34,12 @@ void CheckAutomation() {
     if (volume.Modulate(0, {{-80, false}, {20, false}}) != std::numeric_limits<float>::lowest()) {
         throw std::runtime_error("Silent modulation contribution became audible");
     }
+    if (volume.Modulate(-80, {{20, false}}) != std::numeric_limits<float>::lowest()) {
+        throw std::runtime_error("Positive volume modulation revived silent base");
+    }
+    if (volume.Modulate(-80, {}) != -80) {
+        throw std::runtime_error("Unmodulated silent volume base changed");
+    }
     std::string bytes(48, '\0');
     TestData::Append(bytes, 4, 4);
     const auto model = ReadController(bytes);

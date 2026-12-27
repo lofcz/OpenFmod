@@ -59,7 +59,7 @@ ModulationValue ModulationInstance::Evaluate(double milliseconds) const {
             default: throw FormatError("Invalid modulation waveform");
         }
         float delta = static_cast<float>((wave + osc->Direction / 100.) * osc->Depth * .5);
-        if (model.ValueMode == 1 && mapping) delta = mapping->Inverse(delta) - mapping->Inverse(0);
+        if (model.ValueMode == 1 && mapping) delta = mapping->Inverse(delta);
         return {delta, false};
     }
     const auto amount = std::get<EnvelopeFollower>(model.Parameters).Amount;
@@ -97,7 +97,10 @@ void ModulationInstance::SetTempo(float beatsPerMinute, std::uint32_t tick, doub
     const bool starting = !osc->Tempo;
     if (!starting) osc->Settle(milliseconds);
     osc->Tempo = beatsPerMinute;
-    if (starting) osc->Cycles = tick / 48000. * osc->Hertz();
+    if (starting) {
+        osc->Cycles = tick / 48000. * osc->Hertz();
+        osc->Since = milliseconds;
+    }
 }
 void ModulationInstance::ProcessAudio(const float* samples, std::size_t count, double milliseconds) {
     auto* follower = std::get_if<FollowerState>(&state);

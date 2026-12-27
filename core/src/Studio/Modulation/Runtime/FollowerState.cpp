@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Modulation/Runtime/FollowerState.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 namespace OpenFmod::Studio {
 FollowerState::FollowerState(EnvelopeFollower parameters) : parameters(parameters) {
     if (!std::isfinite(parameters.MinimumDecibels) || !std::isfinite(parameters.MaximumDecibels)
@@ -26,7 +27,7 @@ float FollowerState::Process(const float* samples, std::size_t count, double mil
 }
 float FollowerState::ProcessLevel(double amplitude, double milliseconds) {
     if (!std::isfinite(amplitude) || amplitude < 0 || !std::isfinite(milliseconds) || milliseconds < 0) throw FormatError("Invalid follower meter input");
-    const auto decibels = amplitude > 0 ? 20 * std::log10(amplitude) : -80;
+    const auto decibels = amplitude > 0 ? 20 * std::log10(amplitude) : -std::numeric_limits<double>::infinity();
     const auto target = static_cast<float>((std::clamp(decibels, static_cast<double>(parameters.MinimumDecibels),
         static_cast<double>(parameters.MaximumDecibels)) - parameters.MinimumDecibels)
         / (parameters.MaximumDecibels - parameters.MinimumDecibels));

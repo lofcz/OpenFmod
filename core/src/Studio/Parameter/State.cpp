@@ -35,7 +35,9 @@ void ParameterState::assign(float value, bool immediate) {
     if (!std::isfinite(value)) throw FormatError("Nonfinite parameter value");
     value = std::clamp(value, model->Minimum, model->Maximum);
     target = (model->Flags & 8) ? std::floor(value) : value;
-    if (immediate) {
+    const bool instant = immediate
+        || (target >= slew.GetValue() ? model->SeekSpeed : ((model->Flags & 4) ? model->DescendingSeekSpeed : model->SeekSpeed)) == 0;
+    if (instant) {
         if (slew.IsInitialized() && slew.GetValue() == target) return slew.Reset(target);
         slew.Reset(target);
         Touch();

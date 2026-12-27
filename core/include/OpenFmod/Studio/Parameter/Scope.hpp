@@ -15,7 +15,7 @@ public:
     void SetValue(const Bank::Guid& id, float value, bool immediate = false);
     void SetAutomaticValue(const Bank::Guid& id, float value, bool immediate = false);
     void SetAutomaticDistance(float value);
-    // Until time passes after this, values apply without their seek speed.
+    // Apply current targets and any values set before time passes without their seek speed.
     void Begin();
     void Advance(double seconds);
 private:

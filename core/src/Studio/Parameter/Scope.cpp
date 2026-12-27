@@ -103,7 +103,15 @@ void ParameterScope::SetAutomaticDistance(float value) {
             entry.State->SetAutomaticValue(value, true);
     }
 }
-void ParameterScope::Begin() { beginning = true; }
+void ParameterScope::Begin() {
+    beginning = true;
+    for (auto& item : entries) {
+        if (!item.second.Owned) continue;
+        const auto target = item.second.State->GetTarget();
+        if (item.second.State->IsReadOnly()) item.second.State->SetAutomaticValue(target, true);
+        else item.second.State->SetValue(target, true);
+    }
+}
 void ParameterScope::Advance(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0) throw FormatError("Invalid parameter elapsed time");
     if (seconds > 0) beginning = false;

@@ -114,6 +114,10 @@ void checkTempo() {
     require(near(synced.Evaluate(100).Value, 3) && near(synced.Evaluate(350).Value, 5.5f));
     synced.SetProperty(27, 4, 350);
     require(near(synced.Evaluate(550).Value, 6.5f));
+    // First SetTempo at a non-zero elapsed time must anchor Since there.
+    ModulationInstance delayed(ReadModulation(record(3, 1, 0)), nullptr, false, false, 0);
+    delayed.SetTempo(120, 700 * 48, 250);
+    require(near(delayed.Evaluate(250).Value, 7) && near(delayed.Evaluate(500).Value, 9.5f));
     const std::vector<TempoMarker> markers{{{}, 4, 4, 100, 90}, {{}, 6, 8, 200, 240}};
     require(TempoAt({}, 5) == 120 && TempoAt(markers, 99) == 120 && TempoAt(markers, 100) == 90 && TempoAt(markers, 200) == 240);
 }
@@ -154,4 +158,16 @@ void CheckOscillator() {
         throw std::runtime_error("Invalid oscillator accepted");
     }
     checkTempo();
+    // A mapped volume oscillator produces mapped-input values for the volume resolver.
+    auto volumeMapping = std::make_shared<Mapping>(OpenFmod::Bank::Guid{}, std::vector<MappingPoint>{{0, -80}, {0.8f, 0}, {1, 10}});
+    Modulation mappedVolume;
+    mappedVolume.ValueMode = 1;
+    mappedVolume.Parameters = Oscillator{3, 0, 1, 20, 0, -100, 0};
+    ModulationInstance volumeOsc(mappedVolume, volumeMapping, false, false, 0);
+    AutomationResolver volumeResolver(Resolution::Sum, AutomationType::Volume, volumeMapping.get());
+    require(near(volumeResolver.Modulate(0, {volumeOsc.Evaluate(0)}), -20)
+        && near(volumeResolver.Modulate(0, {volumeOsc.Evaluate(500)}), -10));
+    mappedVolume.Parameters = Oscillator{3, 0, 1, 20, 0, 0, 0};
+    ModulationInstance centeredOsc(mappedVolume, volumeMapping, false, false, 0);
+    require(near(volumeResolver.Modulate(0, {centeredOsc.Evaluate(500)}), 0));
 }
