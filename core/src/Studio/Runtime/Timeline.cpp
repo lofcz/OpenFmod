@@ -76,7 +76,9 @@ void EventState::Prepare(std::uint32_t ticks) {
     const auto scaled = std::floor(elapsed + ticks * timelineRate) - std::floor(elapsed);
     if (scaled > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline advance overflow");
     const auto begin = localTick();
-    const auto retainFrom = std::min(begin, markerTick);
+    // collectMarkers does not advance markerTick on timelines without named
+    // markers. Such events only need the current and future transport spans.
+    const auto retainFrom = orderedMarkers.empty() ? begin : std::min(begin, markerTick);
     spans.erase(std::remove_if(spans.begin(), spans.end(),
         [retainFrom](const Span& span) { return span.Tick + span.Value.Duration <= retainFrom; }), spans.end());
     const auto target = begin + static_cast<std::uint64_t>(scaled);

@@ -955,6 +955,37 @@ void CheckEvent() {
             if (!ev->ConsumeMarkers().empty()) throw std::runtime_error("Start() did not clear previous unconsumed markers");
         }
 
+        // A loop region can be entirely anonymous. No callback can consume
+        // its history, so only the current planning window should be kept.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid timeline{127}, destination{128};
+            auto& loop = project.Timelines[timeline];
+            loop.Definition.Id = timeline;
+            loop.Definition.Markers.push_back({destination, 0, "", 960});
+            Transition repeat{};
+            repeat.Start = repeat.End = 960;
+            repeat.Destination = destination;
+            repeat.Probability = 100;
+            loop.Transitions.push_back(repeat);
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = timeline;
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            std::array<float, 40> buffer{};
+            sys.Render(buffer.data(), 20);
+            const auto first = ev->GetDetails().BufferedSpanCount();
+            for (int i = 0; i < 100; ++i) sys.Render(buffer.data(), 20);
+            if (!ev->IsPlaying() || !ev->ConsumeMarkers().empty())
+                throw std::runtime_error("Unnamed timeline region stopped looping or emitted callbacks");
+            if (ev->GetDetails().BufferedSpanCount() > first)
+                throw std::runtime_error("Timeline without named markers retained past loop spans");
+        }
+
         // 2. Backward loop: NO repeated intro marker and NO outro marker.
         {
             auto project = makeBaseProject();

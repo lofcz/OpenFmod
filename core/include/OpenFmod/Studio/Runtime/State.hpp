@@ -3,6 +3,7 @@
 #include "OpenFmod/Studio/Runtime/Context.hpp"
 #include "OpenFmod/Studio/Event/Playback/Instruments.hpp"
 #include "OpenFmod/Studio/Snapshot/Instance.hpp"
+#include <cstddef>
 #include "OpenFmod/Studio/Timeline/Timing/TempoGrid.hpp"
 #include <deque>
 namespace OpenFmod::Studio {
@@ -21,6 +22,7 @@ public:
     void Hold(bool value);
     std::uint32_t GetPosition() const { return holding ? heldPosition : Position; }
     std::vector<TimelineMarkerEvent> ConsumeMarkers();
+    std::size_t BufferedSpanCount() const { return spans.size(); }
     void SetVirtual(bool value);
     void Seek(std::uint32_t ticks);
     bool Virtual{};
