@@ -2,6 +2,7 @@
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 namespace OpenFmod::Studio {
 TimelineScan::TimelineScan(const TimelineResource& timeline) : timeline(timeline), tempo(timeline.Definition.Tempo) {
     for (const auto& item : timeline.Transitions) {
@@ -35,16 +36,30 @@ std::optional<std::uint32_t> TimelineScan::candidate(std::size_t index, std::uin
     }
     return std::nullopt;
 }
+bool TimelineScan::sustains(const SustainPoint& point, const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter) {
+    return point.Position >= window.Begin && point.Position < window.End && point.Trigger.Evaluate(parameter, window.Stopping);
+}
+std::size_t TimelineScan::CountSustains(const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter) const {
+    const auto& points = timeline.Definition.SustainPoints;
+    return static_cast<std::size_t>(std::count_if(points.begin(), points.end(), [&](const auto& point) { return sustains(point, window, parameter); }));
+}
 std::optional<LogicPoint> TimelineScan::Find(const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter, const std::function<float()>& random) {
     if (window.Begin > window.End) throw FormatError("Reversed timeline scan window");
     std::optional<LogicPoint> result;
-    auto keyOffs = window.KeyOffs;
     if (!window.LeadsOnly) {
-        for (std::size_t index = 0; index < timeline.Definition.SustainPoints.size(); ++index) {
-            const auto& sustain = timeline.Definition.SustainPoints[index];
-            if (sustain.Position < window.Begin || sustain.Position >= window.End || !sustain.Trigger.Evaluate(parameter, window.Stopping)) continue;
-            if (keyOffs) { --keyOffs; continue; }
-            if (!result || sustain.Position < result->Tick) result = LogicPoint{sustain.Position, index, {}, {}};
+        // Key offs pass the first points on the timeline, whatever their order
+        // in the bank.
+        const auto& points = timeline.Definition.SustainPoints;
+        for (auto keyOffs = window.KeyOffs;; --keyOffs) {
+            std::optional<LogicPoint> next;
+            for (std::size_t index = 0; index < points.size(); ++index) {
+                if (!sustains(points[index], window, parameter)) continue;
+                const auto place = std::make_pair(points[index].Position, index);
+                if (result && place <= std::make_pair(result->Tick, *result->Sustain)) continue;
+                if (!next || place.first < next->Tick) next = LogicPoint{place.first, index, {}, {}};
+            }
+            result = next;
+            if (!result || !keyOffs) break;
         }
     }
     for (std::size_t index = 0; index < timeline.Transitions.size(); ++index) {

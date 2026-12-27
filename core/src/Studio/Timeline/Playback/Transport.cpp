@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Timeline/Playback/Transport.hpp"
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
+#include <algorithm>
 #include <limits>
 namespace OpenFmod::Studio {
 TimelineTransport::TimelineTransport(const TimelineResource& model)
@@ -15,20 +16,22 @@ std::uint64_t TimelineTransport::nextGeneration() {
     return ++generation;
 }
 void TimelineTransport::Seek(std::uint32_t position) {
+    jump(position);
+    keyOffs = 0;
+    includeStart = true;
+}
+void TimelineTransport::jump(std::uint32_t position) {
     current = {position, nextGeneration(), TimelineRole::Main, true};
     sequence.reset();
     sustain.reset();
-    keyOffs = 0;
-    includeStart = true;
+    includeStart = false;
     scan.Reset();
     sourceScan.Reset();
     destinationScan.Reset();
 }
 void TimelineTransport::KeyOff() {
-    if (sustain) {
-        sustain.reset();
-        keyOffs = 1;
-    }
+    sustain.reset();
+    ++keyOffs;
 }
 void TimelineTransport::SetStopping(bool value) { stopping = value; }
 std::uint32_t TimelineTransport::GetPosition() const {
@@ -46,8 +49,7 @@ void TimelineTransport::begin(const LogicPoint& point) {
     const auto& transition = model.Transitions.at(*point.Transition);
     const auto destination = TransitionDestination(model.Definition, transition, current.Position);
     if (!transition.Sequence || !transition.Sequence->Duration) {
-        Seek(destination);
-        includeStart = false;
+        jump(destination);
         return;
     }
     SequenceState state;
@@ -75,7 +77,7 @@ void TimelineTransport::Advance(std::uint32_t ticks, const std::function<float(c
             else if (++instantaneous > 100) throw FormatError("Transition lead contains an instantaneous cycle");
             continue;
         }
-        if (sustain && !model.Definition.SustainPoints.at(*sustain).Trigger.Evaluate(parameters, stopping)) KeyOff();
+        if (sustain && !model.Definition.SustainPoints.at(*sustain).Trigger.Evaluate(parameters, stopping)) sustain.reset();
         if (sustain) {
             auto held = current;
             held.Advancing = false;
@@ -86,11 +88,14 @@ void TimelineTransport::Advance(std::uint32_t ticks, const std::function<float(c
         if (end == current.Position) throw FormatError("Timeline position overflow");
         const auto point = scan.Find({current.Position, end, includeStart, false, stopping, keyOffs}, parameters, random);
         const auto count = (point ? point->Tick : end) - current.Position;
+        if (keyOffs) {
+            const auto passed = scan.CountSustains({current.Position, point ? TimelineEnd(point->Tick, 1) : end, false, false, stopping, 0}, parameters);
+            keyOffs -= std::min(keyOffs, passed);
+        }
         if (count) {
             consume({count, {current}, 1, nullptr, 0});
             current.Position += count;
             ticks -= count;
-            keyOffs = 0;
             instantaneous = 0;
         } else if (++instantaneous > 100) throw FormatError("Timeline contains an instantaneous transition cycle");
         includeStart = false;

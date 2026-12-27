@@ -23,6 +23,8 @@ public:
     explicit TimelineTransport(const TimelineResource& model);
     void Advance(std::uint32_t ticks, const std::function<float(const Bank::Guid&)>& parameters, const std::function<float()>& random, const std::function<void(const TimelineSpan&)>& consume);
     void Seek(std::uint32_t position);
+    // Lets the timeline pass one sustain point: the one that holds it, or else
+    // the next one on its way. Each call counts.
     void KeyOff();
     void SetStopping(bool value);
     std::uint32_t GetPosition() const;
@@ -36,6 +38,7 @@ private:
         std::uint64_t Generation{};
     };
     std::uint64_t nextGeneration();
+    void jump(std::uint32_t position);
     void begin(const LogicPoint& point);
     std::uint32_t advanceSequence(std::uint32_t ticks, const std::function<float(const Bank::Guid&)>& parameters, const std::function<float()>& random, const std::function<void(const TimelineSpan&)>& consume);
     const TimelineResource& model;

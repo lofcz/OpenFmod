@@ -265,11 +265,34 @@ void checkFailedStartCommand() {
     require(render(system, 80) > 0, "Other events fell silent");
     require(failed == missing && other->IsPlaying(), "A failed start command was not reported for its event");
 }
+void checkKeyOffAhead() {
+    auto project = makeProject(true);
+    auto& timeline = project.Timelines[timelineId].Definition;
+    // Bank order need not follow the time line.
+    for (const std::uint32_t frame : {30, 10, 20}) timeline.SustainPoints.push_back({frame * 48, Condition(std::string_view{})});
+    timeline.Markers.push_back({{80}, 48000, "end", 0});
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 5);
+    event->KeyOff();
+    event->KeyOff();
+    render(system, 100);
+    require(event->GetState() == PlaybackState::Sustaining && event->GetTimelinePosition() == 30 * 48, "Key offs ahead of time did not each pass one sustain point");
+    event->KeyOff();
+    render(system, 10);
+    require(event->GetTimelinePosition() == 40 * 48, "Key off did not leave the sustain point");
+    event->Start();
+    render(system, 100);
+    require(event->GetTimelinePosition() == 10 * 48, "A key off survived a restart");
+}
 }
 void CheckLifecycle() {
     std::string failures;
     for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, 
-             checkParameterRelease, checkParameterTempo, checkFailedStartCommand}) {
+             checkParameterRelease, checkParameterTempo, checkFailedStartCommand, checkKeyOffAhead}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }

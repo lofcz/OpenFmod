@@ -279,7 +279,10 @@ void EventState::End(bool cutOff) {
     if (cutOff) Stop(false);
     else {
         ending = true;
-        if (Transport) { Transport->SetStopping(true); Transport->KeyOff(); }
+        if (Transport) {
+            Transport->SetStopping(true);
+            if (Transport->IsSustaining()) Transport->KeyOff();
+        }
     }
 }
 }

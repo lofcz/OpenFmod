@@ -30,6 +30,7 @@ public:
     void SetMix(float gain, float pitch) override;
     void SetParameter(const Bank::Guid& parameter, float value) override;
     void SetSnapshotIntensity(float percent) override;
+    // Passes the sustain point that holds the event, or else the next one.
     void KeyOff();
     PlaybackState GetState() const;
     std::uint32_t GetTimelinePosition() const;

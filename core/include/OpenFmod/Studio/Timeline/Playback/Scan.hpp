@@ -23,7 +23,10 @@ public:
     explicit TimelineScan(const TimelineResource& timeline);
     std::optional<LogicPoint> Find(const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter, const std::function<float()>& random);
     void Reset();
+    // Sustain points in the window that would hold the timeline.
+    std::size_t CountSustains(const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter) const;
 private:
+    static bool sustains(const SustainPoint& point, const TimelineWindow& window, const std::function<float(const Bank::Guid&)>& parameter);
     std::optional<std::uint32_t> candidate(std::size_t index, std::uint32_t begin, std::uint32_t end, const std::function<float()>& random);
     static bool roll(float probability, const std::function<float()>& random);
     const TimelineResource& timeline;
