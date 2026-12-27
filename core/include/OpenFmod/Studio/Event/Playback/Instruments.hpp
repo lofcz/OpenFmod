@@ -20,6 +20,8 @@ public:
     void Stop(bool immediate, std::uint64_t tick);
     bool IsPlaying() const;
     std::optional<std::uint64_t> NextStart() const;
+    // Whether a trigger or an instrument that still sounds belongs to a cursor.
+    bool Uses(std::uint64_t generation) const;
 private:
     struct Trigger {
         std::shared_ptr<const Instrument> Model;

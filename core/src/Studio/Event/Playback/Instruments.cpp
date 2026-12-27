@@ -85,6 +85,10 @@ void EventInstruments::Stop(bool immediate, std::uint64_t tick) {
 bool EventInstruments::IsPlaying() const {
     return std::any_of(instances.begin(), instances.end(), [](const auto& instance) { return !instance.Started || instance.Playback->IsPlaying(); });
 }
+bool EventInstruments::Uses(std::uint64_t generation) const {
+    return std::any_of(triggers.begin(), triggers.end(), [generation](const auto& entry) { return entry.first.Generation == generation; })
+        || std::any_of(instances.begin(), instances.end(), [generation](const auto& instance) { return instance.Key.Generation == generation; });
+}
 std::optional<std::uint64_t> EventInstruments::NextStart() const {
     std::optional<std::uint64_t> result;
     for (const auto& instance : instances) if (!instance.Started && (!result || instance.Due < *result)) result = instance.Due;

@@ -308,12 +308,35 @@ void checkSoundPastEnd() {
     event->Start({200 * 48, 0, 0});
     require(render(system, 80) == 0 && event->IsPlaying(), "A seek past a time locked clip was audible");
 }
+void checkLoopHistory() {
+    auto project = makeProject(true);
+    const Bank::Guid begin{90};
+    auto& timeline = project.Timelines[timelineId];
+    timeline.Definition.Triggered.push_back({toneInstrument, 0, 240});
+    timeline.Definition.Markers.push_back({begin, 0, "", 480});
+    Transition loop{};
+    loop.Start = loop.End = 480;
+    loop.Destination = begin;
+    loop.Probability = 100;
+    timeline.Transitions.push_back(loop);
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    // Voices of one pass sound on through later ones.
+    system.SetProgrammerSoundFactory(constant(75));
+    auto event = system.CreateInstance(eventId);
+    event->Start();
+    render(system, 300);
+    // How many are alive varies with the voices that still sound.
+    const auto cursors = event->GetDetails().BufferedCursorCount();
+    render(system, 3000);
+    require(event->IsPlaying() && event->GetDetails().BufferedCursorCount() <= 2 * cursors, "Every pass of a loop left a timeline cursor behind");
+}
 }
 void CheckLifecycle() {
     std::string failures;
-    for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, 
-             checkParameterRelease, checkParameterTempo, checkFailedStartCommand, checkKeyOffAhead, 
-             checkSoundPastEnd}) {
+    for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, checkParameterRelease,
+             checkParameterTempo, checkFailedStartCommand, checkKeyOffAhead, checkSoundPastEnd, checkLoopHistory}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }

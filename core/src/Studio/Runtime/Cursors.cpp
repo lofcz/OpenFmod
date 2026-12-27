@@ -3,6 +3,7 @@
 #include <cmath>
 namespace OpenFmod::Studio {
 void EventState::updateCursors(std::uint64_t tick) {
+    const auto known = cursors.size();
     for (const auto& span : spans) {
         if (span.Tick > tick) break;
         const auto elapsed = static_cast<std::uint32_t>(std::min<std::uint64_t>(tick - span.Tick, span.Value.Duration));
@@ -23,6 +24,20 @@ void EventState::updateCursors(std::uint64_t tick) {
         if (sequenceGeneration) for (auto& [generation, cursor] : cursors) {
             if (cursor.SequenceGeneration == sequenceGeneration) cursor.SequencePosition = sequencePosition;
             static_cast<void>(generation);
+        }
+    }
+    // Every jump brings a new cursor. Drop the old ones once nothing refers to them.
+    if (cursors.size() == known) return;
+    for (auto it = cursors.begin(); it != cursors.end();) {
+        const auto generation = it->first;
+        const bool current = std::any_of(spans.begin(), spans.end(), [generation](const auto& span) {
+            const auto end = span.Value.Cursors.begin() + span.Value.Count;
+            return std::any_of(span.Value.Cursors.begin(), end, [generation](const auto& cursor) { return cursor.Generation == generation; });
+        });
+        if (current || Instruments->Uses(generation)) ++it;
+        else {
+            sampledCursors.erase(generation);
+            it = cursors.erase(it);
         }
     }
 }
