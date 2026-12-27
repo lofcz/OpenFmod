@@ -606,6 +606,14 @@ void checkStringsBankPacker() {
         || OpenFmod::Bank::ParseGuid("04030201-0605-0807-090a-0b0c0d0e0f10") != sampleId) {
         throw std::runtime_error("ParseGuid round-trip mismatch");
     }
+    {
+        // A misplaced dash in the last group must not shift the read past the end of the view.
+        const std::string text = "04030201-0605-0807-090a-0b-0c0d0e0f100";
+        bool rejected = false;
+        try { static_cast<void>(OpenFmod::Bank::ParseGuid(std::string_view(text).substr(0, 36))); }
+        catch (const OpenFmod::FormatError&) { rejected = true; }
+        if (!rejected) throw std::runtime_error("ParseGuid read past the end of its text");
+    }
 
     // Empty catalog round-trip.
     {

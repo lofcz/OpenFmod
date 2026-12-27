@@ -174,7 +174,7 @@ Guid ParseGuid(std::string_view text) {
     constexpr int order[16]{3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
     std::size_t pos = 0;
     for (int byteIdx : order) {
-        if (text[pos] == '-') ++pos;
+        if (pos == 8 || pos == 13 || pos == 18 || pos == 23) ++pos;
         const std::uint8_t hi = hexVal(text[pos++]);
         const std::uint8_t lo = hexVal(text[pos++]);
         id[static_cast<std::size_t>(byteIdx)] = static_cast<std::uint8_t>((hi << 4) | lo);
