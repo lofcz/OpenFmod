@@ -27,7 +27,7 @@ Audio::VoiceSettings SoundPosition(const Sound::Sample& sample, const SoundStart
             result.Repeats = 0;
         }
     }
-    result.StartFrame = std::min<std::uint64_t>(frame, sample.Frames - 1);
+    result.StartFrame = std::min<std::uint64_t>(frame, sample.Frames);
     return result;
 }
 }

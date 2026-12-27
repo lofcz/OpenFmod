@@ -288,11 +288,32 @@ void checkKeyOffAhead() {
     render(system, 100);
     require(event->GetTimelinePosition() == 10 * 48, "A key off survived a restart");
 }
+void checkSoundPastEnd() {
+    Sound::Sample sample;
+    sample.Rate = 1000;
+    sample.Frames = 100;
+    require(SoundPosition(sample, {99 * 48, 0, 0}).StartFrame == 99, "Sound start lost its last frame");
+    require(SoundPosition(sample, {150 * 48, 0, 0}).StartFrame == 100 && SoundPosition(sample, {0, 100, 0}).StartFrame == 100,
+        "A sound started past its end repeats its last frame");
+    require(SoundPosition(sample, {250 * 48, 0, 1}).StartFrame == 100, "A looped sound started past its last pass repeats its last frame");
+    require(SoundPosition(sample, {150 * 48, 0, 1}).StartFrame == 50, "Sound start left its loop");
+    auto project = makeProject(true);
+    auto& timeline = project.Timelines[timelineId].Definition;
+    timeline.TimeLocked.push_back({toneInstrument, 0, 48000});
+    System system(1000);
+    system.SetMixBlock(0);
+    system.LoadBank(std::move(project));
+    system.SetProgrammerSoundFactory(constant(100));
+    auto event = system.CreateInstance(eventId);
+    event->Start({200 * 48, 0, 0});
+    require(render(system, 80) == 0 && event->IsPlaying(), "A seek past a time locked clip was audible");
+}
 }
 void CheckLifecycle() {
     std::string failures;
     for (const auto run : {checkStopDropsSeek, checkStopInGap, checkTransitionPosition, checkParameterRandom, 
-             checkParameterRelease, checkParameterTempo, checkFailedStartCommand, checkKeyOffAhead}) {
+             checkParameterRelease, checkParameterTempo, checkFailedStartCommand, checkKeyOffAhead, 
+             checkSoundPastEnd}) {
         try { run(); }
         catch (const std::exception& error) { failures += failures.empty() ? error.what() : std::string("; ") + error.what(); }
     }
