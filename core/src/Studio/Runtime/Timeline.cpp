@@ -76,8 +76,9 @@ void EventState::Prepare(std::uint32_t ticks) {
     const auto scaled = std::floor(elapsed + ticks * timelineRate) - std::floor(elapsed);
     if (scaled > std::numeric_limits<std::uint32_t>::max()) throw FormatError("Event timeline advance overflow");
     const auto begin = localTick();
+    const auto retainFrom = std::min(begin, markerTick);
     spans.erase(std::remove_if(spans.begin(), spans.end(),
-        [begin](const Span& span) { return span.Tick + span.Value.Duration <= begin; }), spans.end());
+        [retainFrom](const Span& span) { return span.Tick + span.Value.Duration <= retainFrom; }), spans.end());
     const auto target = begin + static_cast<std::uint64_t>(scaled);
     const auto startTick = std::max(begin, plannedUntil);
     if (target <= startTick) return;
@@ -88,10 +89,53 @@ void EventState::Prepare(std::uint32_t ticks) {
     plannedPosition = Transport->GetPosition();
     plannedUntil = target;
 }
+void EventState::collectMarkers(std::uint64_t now) {
+    if (orderedMarkers.empty() || now <= markerTick) return;
+    const auto& markers = Timeline->Definition.Markers;
+    for (const auto& span : spans) {
+        const auto spanStart = span.Tick;
+        const auto spanEnd = span.Tick + span.Value.Duration;
+        if (spanEnd <= markerTick) continue;
+        if (spanStart >= now) break;
+        const auto segStart = std::max(spanStart, markerTick);
+        const auto segEnd = std::min(spanEnd, now);
+        if (segEnd <= segStart) continue;
+        const auto offsetStart = segStart - spanStart;
+        const auto offsetEnd = segEnd - spanStart;
+        for (std::size_t i = 0; i < span.Value.Count; ++i) {
+            const auto& cursor = span.Value.Cursors[i];
+            if (!cursor.Advancing) continue;
+            if (cursor.Role != TimelineRole::Main && cursor.Role != TimelineRole::Destination) continue;
+            const auto posStart = static_cast<std::uint64_t>(cursor.Position) + offsetStart;
+            const auto posEnd = static_cast<std::uint64_t>(cursor.Position) + offsetEnd;
+            auto it = std::lower_bound(orderedMarkers.begin(), orderedMarkers.end(), posStart,
+                [&](std::size_t idx, std::uint64_t value) { return markers[idx].Position < value; });
+            for (; it != orderedMarkers.end() && static_cast<std::uint64_t>(markers[*it].Position) < posEnd; ++it) {
+                if (reachedMarkers.size() >= maxQueuedMarkers) reachedMarkers.pop_front();
+                reachedMarkers.push_back(*it);
+            }
+        }
+    }
+    markerTick = now;
+}
+std::vector<TimelineMarkerEvent> EventState::ConsumeMarkers() {
+    std::vector<TimelineMarkerEvent> result;
+    if (reachedMarkers.empty() || !Timeline) return result;
+    result.reserve(reachedMarkers.size());
+    const auto& markers = Timeline->Definition.Markers;
+    while (!reachedMarkers.empty()) {
+        const auto& marker = markers[reachedMarkers.front()];
+        result.push_back({marker.Name, marker.Position});
+        reachedMarkers.pop_front();
+    }
+    return result;
+}
 void EventState::Update() {
     if (cutTick && *cutTick <= Context->Clock.GetTick()) return Stop(true);
-    if (pausedAt) applyHolds();
+    const bool wasPaused = pausedAt.has_value();
+    if (wasPaused) applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
+    if (wasPaused && Transport && needsPrepare) return;
     const auto clock = clockTick();
     const auto delta = clock - updated;
     const auto waited = std::min(delta, heldUntil > updated ? heldUntil - updated : 0);
@@ -122,6 +166,7 @@ void EventState::Update() {
             }
         }
     }
+    collectMarkers(now);
     applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
     if (jump && clock >= jump->Tick) return Seek(jump->Position);
@@ -155,7 +200,9 @@ void EventState::Update() {
     }
     if (State == PlaybackState::Stopping && audioFinished && mixFinished(mixed) && (!Snapshot || !Snapshot->IsPlaying())) {
         State = PlaybackState::Stopped;
-        SetVirtual(false);
+        Virtual = false;
+        parentVirtual = false;
+        applyVirtual();
     }
 }
 std::optional<std::uint64_t> EventState::NextBoundary() const {

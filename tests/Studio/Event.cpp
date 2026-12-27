@@ -528,4 +528,555 @@ void CheckEvent() {
             throw std::runtime_error("Block-held mix envelope jumped on mid-block unpause or pitch change");
         }
     }
+
+    // Timeline-scheduled instruments also listed in ParameterLayout::Instruments must trigger only once.
+    {
+        auto project = makeBaseProject();
+        const Bank::Guid paramId{70}, sheetId{71}, tlId{72}, timeLockedInst{73}, transInst{74}, sheetOnlyInst{75}, destMarker{76};
+        Parameter param{};
+        param.Id = paramId;
+        param.Name = "p";
+        param.Maximum = 1.f;
+        project.Parameters[paramId] = std::move(param);
+        for (const auto& entry : std::array<std::pair<Bank::Guid, const char*>, 3>{{
+            {timeLockedInst, "timelocked"}, {transInst, "trans"}, {sheetOnlyInst, "sheet_only"}}}) {
+            project.Instruments[entry.first] = project.Instruments.at({4});
+            project.Instruments[entry.first].Definition.Id = entry.first;
+            project.Instruments[entry.first].Definition.Source = ProgrammerInstrument{entry.second};
+        }
+        project.ParameterLayouts[sheetId] = {sheetId, paramId, {{4}, timeLockedInst, transInst, sheetOnlyInst}, 0, {}};
+        auto& tl = project.Timelines[tlId];
+        tl.Definition.Id = tlId;
+        tl.Definition.Triggered.push_back({{4}, 0, 48000});
+        tl.Definition.TimeLocked.push_back({timeLockedInst, 0, 48000});
+        tl.Definition.Markers.push_back({destMarker, 48000, "dest", 0});
+        Transition tr{};
+        tr.Start = 48000;
+        tr.End = 48000;
+        tr.Destination = destMarker;
+        tr.Probability = 0;
+        tr.Sequence = TransitionSequence{};
+        tr.Sequence->Duration = 4800;
+        tr.Sequence->TimeLocked.push_back({transInst, 0, 4800});
+        tl.Transitions.push_back(tr);
+        auto& def = project.Events.at({5}).Definition;
+        def.Instruments.clear();
+        def.Timeline = tlId;
+        def.ParameterLayouts.push_back(sheetId);
+
+        System sys(1000);
+        sys.SetMixBlock(0);
+        sys.LoadBank(std::move(project));
+        unsigned triggeredCount = 0, timeLockedCount = 0, transCount = 0, sheetOnlyCount = 0;
+        sys.SetProgrammerSoundFactory([&](const std::string& name) {
+            if (name == "tone") ++triggeredCount;
+            else if (name == "timelocked") ++timeLockedCount;
+            else if (name == "trans") ++transCount;
+            else if (name == "sheet_only") ++sheetOnlyCount;
+            auto pcm = std::make_shared<Audio::PcmData>();
+            pcm->Layout = {1000, 2, 200};
+            pcm->Samples.assign(400, 0.5f);
+            return std::make_unique<Audio::PcmSource>(pcm);
+        });
+        auto ev = sys.CreateInstance({5});
+        ev->Start();
+        std::vector<float> buf(2 * 20);
+        sys.Render(buf.data(), 20);
+        if (triggeredCount != 1 || timeLockedCount != 1 || transCount != 0 || sheetOnlyCount != 1) {
+            throw std::runtime_error("Timeline instruments in ParameterLayout double-triggered or fired prematurely");
+        }
+    }
+
+    // Virtualized parent must silence nested child events even through a global return send.
+    {
+        auto project = makeBaseProject();
+        const Bank::Guid retBus{80}, sendId{81}, parentEv{82}, parentBus{83}, linkInst{84};
+        auto& ret = project.Buses[retBus];
+        ret.Id = retBus;
+        ret.Kind = BusKind::Return;
+        ret.Routing.Bus = {2};
+        ret.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        Send send{};
+        send.Id = sendId;
+        send.ReturnBus = retBus;
+        send.GainDecibels = 0.f;
+        project.Sends[sendId] = std::move(send);
+        project.Buses.at({3}).PreEffects.push_back({sendId, 0});
+
+        auto& pBus = project.Buses[parentBus];
+        pBus.Id = parentBus;
+        pBus.Kind = BusKind::Group;
+        pBus.Routing.Bus = {2};
+        pBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        auto& link = project.Instruments[linkInst];
+        link.Definition.Id = linkInst;
+        link.Definition.Source = EventInstrument{{5}, 0, {}};
+        link.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        link.Settings.Routing.Bus = parentBus;
+        link.Settings.MaximumInstances = 4;
+        auto& pDef = project.Events[parentEv].Definition;
+        pDef.Id = parentEv;
+        pDef.InputBus = {2};
+        pDef.MasterBus = parentBus;
+        pDef.MaximumInstances = 0;
+        pDef.Stealing = StealingMode::Virtualize;
+        pDef.Flags = 0x1800;
+        pDef.Instruments = {linkInst};
+
+        // Case 1: Parent virtualized via MaximumInstances == 0 silences nested child & global return send.
+        System zeroSys(1000);
+        zeroSys.SetMixBlock(0);
+        zeroSys.LoadBank(project);
+        zeroSys.SetProgrammerSoundFactory(makeTone(1000, 200));
+        auto virtParent = zeroSys.CreateInstance(parentEv);
+        virtParent->Start();
+        std::vector<float> out(2 * 20);
+        zeroSys.Render(out.data(), 20);
+        if (!virtParent->IsVirtual()) throw std::runtime_error("Parent event was not virtualized");
+        for (float v : out) if (v != 0.f) throw std::runtime_error("Nested child under virtualized parent leaked audio via return send");
+
+        // Case 2: Dynamic virtualization and un-virtualization of parent propagates to nested child.
+        project.Events[parentEv].Definition.MaximumInstances = 1;
+        System dynSys(1000);
+        dynSys.SetMixBlock(0);
+        dynSys.LoadBank(std::move(project));
+        dynSys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+        std::vector<float> steady(2 * 80);
+        auto parent = dynSys.CreateInstance(parentEv);
+        parent->SetMix(0.5f, 1.f);
+        parent->Start();
+        dynSys.Render(steady.data(), 80);
+        // Direct through parentBus (0.5) + child pre-fader return send (1.0) = 1.5.
+        if (std::abs(steady.back() - 1.5f) > 0.05f) {
+            throw std::runtime_error("Unvirtualized nested child did not emit expected audio (got " + std::to_string(steady.back()) + ")");
+        }
+        auto louder = dynSys.CreateInstance(parentEv);
+        louder->SetMix(1.f, 1.f);
+        louder->Start();
+        std::fill(steady.begin(), steady.end(), 0.f);
+        dynSys.Render(steady.data(), 80);
+        // Only louder plays (direct 1.0 + return send 1.0 = 2.0); virtualized parent's child must NOT add +1.0!
+        if (!parent->IsVirtual() || std::abs(steady.back() - 2.0f) > 0.05f) {
+            throw std::runtime_error("Dynamically virtualized parent did not silence nested child return send (got " + std::to_string(steady.back()) + ")");
+        }
+        louder->Stop(true);
+        dynSys.Render(steady.data(), 80);
+        if (parent->IsVirtual() || std::abs(steady.back() - 1.5f) > 0.05f) {
+            throw std::runtime_error("Unvirtualizing parent did not restore nested child audio (got " + std::to_string(steady.back()) + ")");
+        }
+    }
+
+    // Unpausing at a loop or sustain boundary at duration must Prepare() before Update() checks completion.
+    {
+        // Loop boundary at duration (unpausing while positioned right at duration = 480).
+        auto loopProj = makeBaseProject();
+        const Bank::Guid tlId{85}, startMarker{86}, endMarker{87};
+        auto& tl = loopProj.Timelines[tlId];
+        tl.Definition.Id = tlId;
+        tl.Definition.Markers.push_back({startMarker, 0, "start", 0});
+        tl.Definition.Markers.push_back({endMarker, 480, "end", 0});
+        Transition loop{};
+        loop.Start = 480;
+        loop.End = 480;
+        loop.Destination = startMarker;
+        loop.Probability = 100;
+        tl.Transitions.push_back(loop);
+        auto& def = loopProj.Events.at({5}).Definition;
+        def.Instruments.clear();
+        def.Timeline = tlId;
+        def.Flags = 0x1800;
+
+        System loopSys(1000);
+        loopSys.SetMixBlock(0);
+        loopSys.LoadBank(std::move(loopProj));
+        auto ev = loopSys.CreateInstance({5});
+        ev->Start();
+        ev->GetDetails().SetPaused(true);
+        ev->Seek(480); // Paused right at loop boundary duration = 480.
+        if (!ev->IsPlaying() || ev->GetDetails().Position != 480) {
+            throw std::runtime_error("Event did not pause cleanly at loop boundary duration");
+        }
+        std::vector<float> buf(2 * 30);
+        ev->GetDetails().SetPaused(false);
+        loopSys.Render(buf.data(), 5); // Must Prepare() and loop to 0 + 5*48 = 240 without stopping.
+        if (!ev->IsPlaying() || ev->GetTimelinePosition() != 240) {
+            throw std::runtime_error("Unpausing at loop boundary at duration stopped prematurely or did not loop");
+        }
+
+        // Sustain boundary at duration (both delayed mid-chunk unpause and direct bus unpause).
+        auto susProj = makeBaseProject();
+        auto& sTl = susProj.Timelines[tlId];
+        sTl.Definition.Id = tlId;
+        sTl.Definition.Markers.push_back({endMarker, 480, "end", 0});
+        sTl.Definition.SustainPoints.push_back({480, Condition(std::string_view{})});
+        auto& sDef = susProj.Events.at({5}).Definition;
+        sDef.Instruments.clear();
+        sDef.Timeline = tlId;
+        sDef.SchedulingMode = 1;
+        sDef.Flags = 0x1800;
+
+        System susSys(1000);
+        susSys.SetMixBlock(5); // delay = 10 frames = 480 ticks.
+        susSys.LoadBank(std::move(susProj));
+        auto sEv = susSys.CreateInstance({5});
+        sEv->Start();
+        susSys.Render(buf.data(), 10);
+        sEv->SetPaused(true);
+        susSys.Render(buf.data(), 20);
+        if (!sEv->IsPlaying() || sEv->GetDetails().Position != 480) {
+            throw std::runtime_error("Event did not pause cleanly at sustain boundary duration");
+        }
+        sEv->SetPaused(false);
+        susSys.Render(buf.data(), 20);
+        if (sEv->GetState() != PlaybackState::Sustaining) {
+            throw std::runtime_error("Delayed unpause at sustain boundary at duration did not enter Sustaining");
+        }
+        sEv->GetDetails().SetPaused(true);
+        susSys.Render(buf.data(), 10);
+        sEv->GetDetails().SetPaused(false);
+        susSys.Render(buf.data(), 20);
+        if (sEv->GetState() != PlaybackState::Sustaining) {
+            throw std::runtime_error("Direct bus unpause at sustain boundary at duration stopped prematurely");
+        }
+    }
+
+    // System::UnloadBank must stop/clear cross-bank nested descendants and prune retained instances.
+    {
+        const Bank::Guid masterBus{2};
+        const Bank::Guid bankMaster{90}, bankChild{91}, bankParent{92};
+        const Bank::Guid childEv{93}, childBus{94}, childInst{95};
+        const Bank::Guid otherEv{96}, otherBus{97}, otherInst{98};
+        const Bank::Guid parentEv{99}, parentBus{100}, linkInst{101};
+
+        Project masterProj{};
+        masterProj.Id = bankMaster;
+        auto& root = masterProj.Buses[masterBus];
+        root.Id = masterBus;
+        root.Kind = BusKind::Master;
+        root.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+
+        Project childProj{};
+        childProj.Id = bankChild;
+        auto& cBus = childProj.Buses[childBus];
+        cBus.Id = childBus;
+        cBus.Kind = BusKind::Group;
+        cBus.Routing.Bus = masterBus;
+        cBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        auto& cInst = childProj.Instruments[childInst];
+        cInst.Definition.Id = childInst;
+        cInst.Definition.Source = ProgrammerInstrument{"child"};
+        cInst.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        cInst.Settings.Routing.Bus = childBus;
+        cInst.Settings.MaximumInstances = 4;
+        auto& cDef = childProj.Events[childEv].Definition;
+        cDef.Id = childEv;
+        cDef.InputBus = masterBus;
+        cDef.MasterBus = childBus;
+        cDef.MaximumInstances = 4;
+        cDef.Flags = 0x1800;
+        cDef.Instruments = {childInst};
+
+        auto& oBus = childProj.Buses[otherBus];
+        oBus.Id = otherBus;
+        oBus.Kind = BusKind::Group;
+        oBus.Routing.Bus = masterBus;
+        oBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        auto& oInst = childProj.Instruments[otherInst];
+        oInst.Definition.Id = otherInst;
+        oInst.Definition.Source = ProgrammerInstrument{"other"};
+        oInst.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        oInst.Settings.Routing.Bus = otherBus;
+        oInst.Settings.MaximumInstances = 4;
+        auto& oDef = childProj.Events[otherEv].Definition;
+        oDef.Id = otherEv;
+        oDef.InputBus = masterBus;
+        oDef.MasterBus = otherBus;
+        oDef.MaximumInstances = 4;
+        oDef.Flags = 0x1800;
+        oDef.Instruments = {otherInst};
+
+        Project parentProj{};
+        parentProj.Id = bankParent;
+        auto& pBus = parentProj.Buses[parentBus];
+        pBus.Id = parentBus;
+        pBus.Kind = BusKind::Group;
+        pBus.Routing.Bus = masterBus;
+        pBus.ChannelLayout = static_cast<unsigned>(Audio::SpeakerMode::Stereo);
+        auto& lInst = parentProj.Instruments[linkInst];
+        lInst.Definition.Id = linkInst;
+        lInst.Definition.Source = EventInstrument{childEv, 0, {}};
+        lInst.Settings.Properties = {{0, 0.f}, {1, 0.f}, {8, 100.f}};
+        lInst.Settings.Routing.Bus = parentBus;
+        lInst.Settings.MaximumInstances = 4;
+        auto& pDef = parentProj.Events[parentEv].Definition;
+        pDef.Id = parentEv;
+        pDef.InputBus = masterBus;
+        pDef.MasterBus = parentBus;
+        pDef.MaximumInstances = 4;
+        pDef.Flags = 0x1800;
+        pDef.Instruments = {linkInst};
+
+        System sys(1000);
+        sys.SetMixBlock(0);
+        sys.LoadBank(std::move(masterProj));
+        sys.LoadBank(std::move(childProj));
+        sys.LoadBank(std::move(parentProj));
+        sys.SetProgrammerSoundFactory(makeTone(1000, 500, 0.5f));
+
+        auto other = sys.CreateInstance(otherEv);
+        other->Start();
+        std::weak_ptr<EventInstance> parentWeak, childWeak;
+        {
+            auto parent = sys.CreateInstance(parentEv);
+            parentWeak = parent;
+            parent->Start();
+            std::vector<float> buf(2 * 10);
+            sys.Render(buf.data(), 10);
+            for (const auto& entry : sys.GetContext().Events) {
+                if (auto inst = entry.lock(); inst && inst->GetId() == childEv) childWeak = inst;
+            }
+            if (childWeak.expired()) throw std::runtime_error("Cross-bank nested child event was not created");
+        }
+        // Unload parent bank while parent & nested child are only kept alive by retained.
+        sys.UnloadBank(bankParent);
+        if (!parentWeak.expired() || !childWeak.expired()) {
+            throw std::runtime_error("UnloadBank leaked parent or cross-bank nested child via retained/Routing");
+        }
+        std::vector<float> buf(2 * 80);
+        sys.Render(buf.data(), 80);
+        if (!other->IsPlaying() || std::abs(buf.back() - 0.5f) > 0.01f) {
+            throw std::runtime_error("UnloadBank disrupted unrelated playing event in child bank (playing="
+                + std::to_string(other->IsPlaying()) + " sample=" + std::to_string(buf.back()) + ")");
+        }
+        sys.UnloadBank(bankChild);
+        sys.UnloadBank(bankMaster);
+    }
+
+    // EventInstance::Start() must snap pre-start parameters before Admit()/EntryPriority() evaluates quietest stealing.
+    {
+        auto project = makeBaseProject();
+        const Bank::Guid volParam{110}, volLayout{111}, volCurve{112}, volCtrl{113};
+        Parameter param{};
+        param.Id = volParam;
+        param.Flags = 4;
+        param.Name = "vol";
+        param.Minimum = 0.f;
+        param.Maximum = 1.f;
+        param.Default = 0.f;
+        param.SeekSpeed = 2.f;
+        param.DescendingSeekSpeed = 2.f;
+        project.Parameters[volParam] = std::move(param);
+        project.Curves.emplace(volCurve, Curve(volCurve, volParam, {{0u, -80.f, 0.f, Interpolation::Exponential}, {0x3f800000u, 0.f, 0.f, Interpolation::Exponential}}));
+        project.Controllers[volCtrl] = {volCtrl, {3}, volCurve, 0};
+        project.ParameterLayouts[volLayout] = {volLayout, volParam, {}, 0, {volCtrl}};
+        Property vol{};
+        vol.Id = 0;
+        vol.Resolution = 5;
+        vol.Curves = {volCtrl};
+        project.Buses.at({3}).Properties.emplace(0, vol);
+        auto& def = project.Events.at({5}).Definition;
+        def.MaximumInstances = 1;
+        def.Stealing = StealingMode::Quietest;
+        def.ParameterLayouts.push_back(volLayout);
+
+        System sys(1000);
+        sys.SetMixBlock(0);
+        sys.LoadBank(std::move(project));
+        sys.SetProgrammerSoundFactory(makeTone(1000, 1000));
+        auto a = sys.CreateInstance({5});
+        a->SetParameter(volParam, 0.5f);
+        a->Start();
+        std::vector<float> buf(2 * 10);
+        sys.Render(buf.data(), 10);
+        auto b = sys.CreateInstance({5});
+        b->SetParameter(volParam, 1.f);
+        b->Start();
+        if (!b->IsPlaying() || a->GetState() == PlaybackState::Playing) {
+            throw std::runtime_error("Quietest stealing ignored pre-start automated volume parameter");
+        }
+        auto c = sys.CreateInstance({5});
+        c->SetParameter(volParam, 0.25f);
+        c->Start();
+        if (c->IsPlaying() || !b->IsPlaying()) {
+            throw std::runtime_error("Quieter pre-start instance stole from louder playing instance");
+        }
+    }
+
+    // TimelineMarkerEvent and EventInstance::ConsumeMarkers() accuracy across timeline features.
+    {
+        const auto checkMarkers = [](const std::vector<TimelineMarkerEvent>& got,
+                                     const std::vector<std::pair<std::string, std::uint32_t>>& expected,
+                                     const char* message) {
+            if (got.size() != expected.size()) throw std::runtime_error(message);
+            for (std::size_t i = 0; i < got.size(); ++i) {
+                if (got[i].Name != expected[i].first || got[i].Position != expected[i].second) {
+                    throw std::runtime_error(message);
+                }
+            }
+        };
+
+        // 1. Chronological order (with tick-0 marker & ties), unnamed region filtering, and stop preservation.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid tlId{120};
+            auto& tl = project.Timelines[tlId];
+            tl.Definition.Id = tlId;
+            tl.Definition.Markers.push_back({{121}, 960, "third", 0});
+            tl.Definition.Markers.push_back({{122}, 0, "zero", 0});
+            tl.Definition.Markers.push_back({{123}, 480, "", 480});
+            tl.Definition.Markers.push_back({{124}, 480, "mid_a", 0});
+            tl.Definition.Markers.push_back({{125}, 480, "mid_b", 0});
+            tl.Definition.Markers.push_back({{126}, 1440, "end", 0});
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = tlId;
+            def.Flags = 0x1800;
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            if (!ev->ConsumeMarkers().empty()) throw std::runtime_error("Markers fired before timeline advanced");
+            std::vector<float> buf(2 * 40);
+            sys.Render(buf.data(), 15); // [0, 720)
+            checkMarkers(ev->ConsumeMarkers(), {{"zero", 0}, {"mid_a", 480}, {"mid_b", 480}},
+                "Chronological order or unnamed region filtering failed");
+            if (!ev->ConsumeMarkers().empty()) throw std::runtime_error("ConsumeMarkers did not drain queue");
+            sys.Render(buf.data(), 30); // [720, 2160) -> hits third (960) and end (1440) then stops.
+            if (ev->IsPlaying()) throw std::runtime_error("Expected timeline event to finish after end marker");
+            checkMarkers(ev->ConsumeMarkers(), {{"third", 960}, {"end", 1440}},
+                "Markers reached before natural stop were not preserved");
+
+            // Restarting must clear unconsumed markers from a previous playback.
+            ev->Start();
+            sys.Render(buf.data(), 5);
+            ev->Start();
+            if (!ev->ConsumeMarkers().empty()) throw std::runtime_error("Start() did not clear previous unconsumed markers");
+        }
+
+        // 2. Backward loop: NO repeated intro marker and NO outro marker.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid tlId{130}, loopStart{131};
+            auto& tl = project.Timelines[tlId];
+            tl.Definition.Id = tlId;
+            tl.Definition.Markers.push_back({{132}, 0, "intro", 0});
+            tl.Definition.Markers.push_back({loopStart, 480, "loop_a", 0});
+            tl.Definition.Markers.push_back({{133}, 960, "loop_b", 0});
+            tl.Definition.Markers.push_back({{134}, 2400, "outro", 0});
+            Transition loop{};
+            loop.Start = 1440;
+            loop.End = 1440;
+            loop.Destination = loopStart;
+            loop.Probability = 100;
+            tl.Transitions.push_back(loop);
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = tlId;
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            std::vector<float> buf(2 * 60);
+            sys.Render(buf.data(), 60); // 10 intro + 20 loop + 20 loop + 10 half-loop
+            checkMarkers(ev->ConsumeMarkers(), {
+                {"intro", 0}, {"loop_a", 480}, {"loop_b", 960}, {"loop_a", 480}, {"loop_b", 960}, {"loop_a", 480}
+            }, "Backward loop emitted intro/outro or missed looped markers");
+        }
+
+        // 3. Forward transition: NO skipped markers.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid tlId{140}, destId{141};
+            auto& tl = project.Timelines[tlId];
+            tl.Definition.Id = tlId;
+            tl.Definition.Markers.push_back({{142}, 0, "begin", 0});
+            tl.Definition.Markers.push_back({{143}, 960, "skipped", 0});
+            tl.Definition.Markers.push_back({destId, 1920, "dest", 0});
+            tl.Definition.Markers.push_back({{144}, 2400, "after", 0});
+            tl.Definition.Markers.push_back({{145}, 2880, "end", 0});
+            Transition fwd{};
+            fwd.Start = 480;
+            fwd.End = 480;
+            fwd.Destination = destId;
+            fwd.Probability = 100;
+            tl.Transitions.push_back(fwd);
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = tlId;
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            std::vector<float> buf(2 * 25);
+            sys.Render(buf.data(), 25); // 10 frames [0,480) + jump + 15 frames [1920,2640)
+            checkMarkers(ev->ConsumeMarkers(), {{"begin", 0}, {"dest", 1920}, {"after", 2400}},
+                "Forward transition emitted skipped marker or missed destination markers");
+        }
+
+        // 4. Delayed Seek(): preserves pre-seek markers and emits NO spurious skipped markers.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid tlId{150};
+            auto& tl = project.Timelines[tlId];
+            tl.Definition.Id = tlId;
+            tl.Definition.Markers.push_back({{151}, 0, "m0", 0});
+            tl.Definition.Markers.push_back({{152}, 240, "m1", 0});
+            tl.Definition.Markers.push_back({{153}, 1440, "skipped", 0});
+            tl.Definition.Markers.push_back({{154}, 2400, "dest", 0});
+            tl.Definition.Markers.push_back({{155}, 2640, "after", 0});
+            tl.Definition.Markers.push_back({{156}, 4800, "end", 0});
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = tlId;
+            def.SchedulingMode = 1;
+
+            System sys(1000);
+            sys.SetMixBlock(5); // delay = 10 frames (480 ticks).
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            std::vector<float> buf(2 * 20);
+            sys.Render(buf.data(), 12); // 10 delay + 2 playing -> [0, 96): m0 queued, not yet consumed.
+            ev->Seek(2400);             // delayed by 10 frames -> plays [96, 576) (hits m1), then jumps to 2400.
+            sys.Render(buf.data(), 20); // 10 pre-seek + 10 post-seek [2400, 2880) -> hits dest & after.
+            checkMarkers(ev->ConsumeMarkers(), {{"m0", 0}, {"m1", 240}, {"dest", 2400}, {"after", 2640}},
+                "Delayed Seek lost pre-seek markers or emitted spurious markers");
+        }
+
+        // 5. Pause and explicit Stop(true) preserve queued markers without duplicates.
+        {
+            auto project = makeBaseProject();
+            const Bank::Guid tlId{160};
+            auto& tl = project.Timelines[tlId];
+            tl.Definition.Id = tlId;
+            tl.Definition.Markers.push_back({{161}, 0, "a", 0});
+            tl.Definition.Markers.push_back({{162}, 480, "b", 0});
+            tl.Definition.Markers.push_back({{163}, 960, "c", 0});
+            tl.Definition.Markers.push_back({{164}, 1920, "end", 0});
+            auto& def = project.Events.at({5}).Definition;
+            def.Instruments.clear();
+            def.Timeline = tlId;
+
+            System sys(1000);
+            sys.SetMixBlock(0);
+            sys.LoadBank(std::move(project));
+            auto ev = sys.CreateInstance({5});
+            ev->Start();
+            std::vector<float> buf(2 * 30);
+            sys.Render(buf.data(), 15); // [0, 720): a, b
+            ev->GetDetails().SetPaused(true);
+            sys.Render(buf.data(), 30); // paused: no new markers
+            ev->GetDetails().SetPaused(false);
+            sys.Render(buf.data(), 10); // [720, 1200): c
+            ev->Stop(true);
+            checkMarkers(ev->ConsumeMarkers(), {{"a", 0}, {"b", 480}, {"c", 960}},
+                "Pause or Stop(true) corrupted or cleared queued markers");
+        }
+    }
 }

@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Runtime/System.hpp"
 #include "OpenFmod/Studio/Runtime/State.hpp"
+#include <set>
 namespace OpenFmod::Studio {
 System::System(std::uint32_t sampleRate, std::uint32_t seed) : context(std::make_shared<RuntimeContext>(sampleRate, seed)) {}
 System::~System() { context->StopAll(true); }
@@ -19,13 +20,30 @@ void System::UnloadBank(const Bank::Guid& bank) {
     context->Resources.GetProject(bank);
     const bool output = context->Buses.OwnsOutput(bank);
     if (output) context->StopAll(true);
-    for (const auto& entry : context->Events) if (auto instance = entry.lock()) {
-        if (output || instance->state->BankId == bank) {
-            instance->Stop(true);
-            instance->state->Available = false;
-            instance->state->Routing.reset();
+    std::set<const EventRouting*> unloadedRoutings;
+    if (!output) {
+        for (const auto& entry : context->Events) if (auto instance = entry.lock()) {
+            if (instance->state->BankId == bank && instance->state->Routing)
+                unloadedRoutings.insert(instance->state->Routing.get());
         }
     }
+    std::vector<std::shared_ptr<EventInstance>> affected;
+    for (const auto& entry : context->Events) if (auto instance = entry.lock()) {
+        bool unload = output || instance->state->BankId == bank;
+        if (!unload && instance->state->Routing) {
+            for (auto* parent = instance->state->Routing->Parent.get(); parent; parent = parent->Parent.get()) {
+                if (unloadedRoutings.count(parent)) { unload = true; break; }
+            }
+        }
+        if (unload) affected.push_back(std::move(instance));
+    }
+    for (auto& instance : affected) {
+        instance->Stop(true);
+        instance->state->Available = false;
+    }
+    for (auto it = affected.rbegin(); it != affected.rend(); ++it) (*it)->state->Routing.reset();
+    affected.clear();
+    context->Retain({});
     if (output) context->Buses.ClearOutput();
     context->Resources.Unload(bank);
     context->Globals.Refresh(context->Resources);

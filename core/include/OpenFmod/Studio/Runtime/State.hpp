@@ -20,6 +20,7 @@ public:
     // Pauses the event itself. Like a start it takes the delay of the event.
     void Hold(bool value);
     std::uint32_t GetPosition() const { return holding ? heldPosition : Position; }
+    std::vector<TimelineMarkerEvent> ConsumeMarkers();
     void SetVirtual(bool value);
     void Seek(std::uint32_t ticks);
     bool Virtual{};
@@ -65,6 +66,7 @@ private:
     std::uint64_t clockTick() const { return pausedAt.value_or(Context->Clock.GetTick()) - pausedTicks; }
     void start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride = {});
     void freeze();
+    void applyVirtual();
     void applyHolds();
     struct HoldChange { std::uint64_t Tick; bool Value; };
     std::deque<HoldChange> holdChanges;
@@ -73,6 +75,7 @@ private:
     bool heldFrozen{};
     bool busFrozen{};
     bool parentFrozen{};
+    bool parentVirtual{};
     bool needsPrepare{};
     // Until then only the levels of the event run, not its timeline.
     std::uint64_t heldUntil{};
@@ -140,6 +143,11 @@ private:
     std::deque<Plan> plans;
     std::uint64_t planTick{};
     std::uint64_t planHorizon{};
+    static constexpr std::size_t maxQueuedMarkers = 256;
+    std::vector<std::size_t> orderedMarkers;
+    std::uint64_t markerTick{};
+    std::deque<std::size_t> reachedMarkers;
+    void collectMarkers(std::uint64_t now);
 };
 }
 #endif

@@ -47,6 +47,11 @@ std::shared_ptr<EventInstance> RuntimeContext::Create(const Bank::Guid& event, s
     return result;
 }
 void RuntimeContext::Retain(const std::shared_ptr<EventInstance>& event) {
+    if (!event) {
+        retained.erase(std::remove_if(retained.begin(), retained.end(), [](const auto& item) { return !item->IsPlaying(); }), retained.end());
+        Events.erase(std::remove_if(Events.begin(), Events.end(), [](const auto& item) { return item.expired(); }), Events.end());
+        return;
+    }
     if (std::find(retained.begin(), retained.end(), event) == retained.end()) retained.push_back(event);
 }
 void RuntimeContext::StopAll(bool immediate) {
@@ -87,7 +92,8 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             // on the first block after a snapshot parameter changes.
             snapshots.clear();
             for (std::size_t i = 0; i < prepared; ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
-                dispatch(event, [&] { event->state->Update(); });
+                if (!event->state->NeedsPrepare() || !event->state->Transport)
+                    dispatch(event, [&] { event->state->Update(); });
                 collectSnapshot(event);
             }
             Buses.SetSnapshots(snapshots);

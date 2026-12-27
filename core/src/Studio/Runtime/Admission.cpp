@@ -32,13 +32,25 @@ float EventState::EntryPriority(StealingMode mode) {
     updateMix(Input(), 0);
     return Context->Buses.Audibility(Routing->Scope, false);
 }
+void EventState::applyVirtual() {
+    if (!Routing) return;
+    const bool silent = Virtual || parentVirtual;
+    Context->Buses.SetMuted(Model->Definition.MasterBus, Virtual, Routing->Scope);
+    Context->Buses.SetSilent(Routing->Scope, silent);
+    for (const auto& entry : Context->Events) {
+        if (auto instance = entry.lock()) {
+            auto& child = instance->GetDetails();
+            if (&child != this && child.Routing && child.Routing->Parent == Routing && child.parentVirtual != silent) {
+                child.parentVirtual = silent;
+                child.applyVirtual();
+            }
+        }
+    }
+}
 void EventState::SetVirtual(bool value) {
     if (Virtual == value) return;
     Virtual = value;
-    if (Routing) {
-        Context->Buses.SetMuted(Model->Definition.MasterBus, value, Routing->Scope);
-        Context->Buses.SetSilent(Routing->Scope, value);
-    }
+    applyVirtual();
 }
 bool RuntimeContext::Admit(EventInstance& event) {
     auto& state = *event.state;

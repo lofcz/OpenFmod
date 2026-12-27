@@ -1,12 +1,19 @@
 #ifndef OPENFMOD_STUDIO_RUNTIME_EVENT_HPP
 #define OPENFMOD_STUDIO_RUNTIME_EVENT_HPP
 #include "OpenFmod/Studio/Playback/Control/IEventVoice.hpp"
+#include <cstdint>
+#include <string>
+#include <vector>
 namespace OpenFmod::Studio {
 class RuntimeContext;
 class EventState;
 struct EventRouting;
 struct EventCreationProfile;
 enum class PlaybackState { Stopped, Playing, Sustaining, Stopping };
+struct TimelineMarkerEvent {
+    std::string Name;
+    std::uint32_t Position{};
+};
 class EventInstance final : public IEventVoice, public std::enable_shared_from_this<EventInstance> {
 public:
     ~EventInstance() override;
@@ -26,6 +33,7 @@ public:
     void KeyOff();
     PlaybackState GetState() const;
     std::uint32_t GetTimelinePosition() const;
+    std::vector<TimelineMarkerEvent> ConsumeMarkers();
     // Whether louder instances of the event took its place: it runs on unheard.
     bool IsVirtual() const;
     bool IsOneshot() const;

@@ -7,8 +7,8 @@ EventInstance::~EventInstance() = default;
 void EventInstance::Start(const SoundStart& position) {
     state->Stop(true);
     state->MixPrepared = false;
-    if (!state->Context->Admit(*this)) return;
     state->Parameters.Begin();
+    if (!state->Context->Admit(*this)) return;
     state->Start(position);
     state->Context->Retain(shared_from_this());
 }
@@ -22,6 +22,7 @@ bool EventInstance::IsPlaying() const { return state->State != PlaybackState::St
 PlaybackState EventInstance::GetState() const { return state->State; }
 bool EventInstance::IsVirtual() const { return state->Virtual; }
 std::uint32_t EventInstance::GetTimelinePosition() const { return state->GetPosition(); }
+std::vector<TimelineMarkerEvent> EventInstance::ConsumeMarkers() { return state->ConsumeMarkers(); }
 bool EventInstance::IsOneshot() const { return state->Oneshot; }
 const Bank::Guid& EventInstance::GetId() const { return state->Model->Definition.Id; }
 void EventInstance::SetMix(float gain, float pitch) {

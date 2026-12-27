@@ -1,5 +1,6 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
 #include "OpenFmod/Studio/Runtime/System.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -7,7 +8,12 @@
 namespace OpenFmod::Studio {
 EventRouting::EventRouting(BusGraph& graph, const Event& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile)
     : Graph(graph), Parent(std::move(parent)), Scope(graph.CreateScope(event, Parent ? Parent->Scope : 0, input, profile)) {}
-EventRouting::~EventRouting() { Graph.RemoveScope(Scope); }
+EventRouting::~EventRouting() {
+    try {
+        Graph.RemoveScope(Scope);
+    } catch (...) {
+    }
+}
 EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile)
     : Context(std::move(context)), Model(Context->Resources.Retain<PropertyModel<Event>>(event)),
       Parameters(Context->Resources, Model->Definition, Context->Globals), Bindings(Context->GetAutomationBindings(Model->Definition)),
@@ -25,6 +31,12 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
     if (definition.Timeline != Bank::Guid{}) {
         Timeline = Context->Resources.Retain<TimelineResource>(definition.Timeline);
         duration = Context->GetTimelineDuration(definition.Timeline, *Timeline);
+        const auto& markers = Timeline->Definition.Markers;
+        for (std::size_t i = 0; i < markers.size(); ++i) {
+            if (!markers[i].Name.empty()) orderedMarkers.push_back(i);
+        }
+        std::stable_sort(orderedMarkers.begin(), orderedMarkers.end(),
+            [&](std::size_t a, std::size_t b) { return markers[a].Position < markers[b].Position; });
     }
     Oneshot = Context->IsOneshot(event);
     Factory = std::make_unique<InstrumentFactory>(Context->Resources, Context->Sources, *Bindings, Playlists,
@@ -53,7 +65,10 @@ AutomationInput EventState::Input() const {
         Timeline ? TempoAt(Timeline->Definition.Tempo, Position) : 120.f, lag,
         automationCursor.Sequence || !controllerOverrides.empty() ? 0 : ParameterState::Revision()};
 }
-void EventState::Start(const SoundStart& position) { start(position, false, false); }
+void EventState::Start(const SoundStart& position) {
+    reachedMarkers.clear();
+    start(position, false, false);
+}
 void EventState::start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride) {
     if (!Available) throw FormatError("Event bank has been unloaded");
     if (!std::isfinite(position.OffsetPercent) || position.OffsetPercent < 0 || position.OffsetPercent > 100 || position.Repeats < -1) throw FormatError("Invalid event start position");
@@ -70,6 +85,7 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     plans.clear();
     pausedTicks = 0;
     started = updated = clockTick();
+    markerTick = started;
     timelineRate = 1;
     elapsed = heldElapsed = 0;
     heldUntil = started + delayOverride.value_or(nested ? 0 : Context->GetStartDelay(Model->Definition.Id));
@@ -108,13 +124,15 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     }
     if (!MixPrepared) initializeMix();
     MixPrepared = false;
-    SetVirtual(false);
     State = PlaybackState::Playing;
     bool parentPaused = false;
+    bool parentSilent = false;
     if (Routing && Routing->Parent) {
         for (const auto& entry : Context->Events) {
             if (auto instance = entry.lock(); instance && instance->GetDetails().Routing == Routing->Parent) {
-                parentPaused = instance->GetDetails().pausedAt.has_value();
+                const auto& parent = instance->GetDetails();
+                parentPaused = parent.pausedAt.has_value();
+                parentSilent = parent.Virtual || parent.parentVirtual;
                 break;
             }
         }
@@ -126,11 +144,23 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     busFrozen = startBusFrozen;
     parentFrozen = parentPaused;
     freeze();
+    Virtual = false;
+    parentVirtual = parentSilent;
+    applyVirtual();
     std::size_t index = 0;
     std::set<Bank::Guid> seen;
     for (const auto& instrument : Model->Definition.Instruments) {
         seen.insert(instrument);
         Instruments->Activate({0, index++, false}, instrument, 0, Input(), started);
+    }
+    if (Timeline) {
+        for (const auto& item : Timeline->Definition.Triggered) seen.insert(item.Instrument);
+        for (const auto& item : Timeline->Definition.TimeLocked) seen.insert(item.Instrument);
+        for (const auto& transition : Timeline->Transitions) {
+            if (!transition.Sequence) continue;
+            for (const auto& item : transition.Sequence->Triggered) seen.insert(item.Instrument);
+            for (const auto& item : transition.Sequence->TimeLocked) seen.insert(item.Instrument);
+        }
     }
     for (const auto& layoutId : Model->Definition.ParameterLayouts) {
         for (const auto& instrument : Context->Resources.Require<ParameterLayout>(layoutId).Instruments) {
@@ -236,7 +266,9 @@ void EventState::Stop(bool immediate) {
     if (immediate) {
         parentFrozen = false;
         freeze();
-        SetVirtual(false);
+        Virtual = false;
+        parentVirtual = false;
+        applyVirtual();
         Instruments.reset();
         Snapshot.reset();
     }
