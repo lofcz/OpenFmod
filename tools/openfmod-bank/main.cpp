@@ -564,13 +564,19 @@ class JsonParser {
 public:
     explicit JsonParser(std::string_view src) : s(src) {}
 
+    struct Member;
     struct Value {
         enum class Kind { Null, Bool, Number, String, Array, Object } Type = Kind::Null;
         bool BoolVal = false;
         double NumVal = 0.0;
         std::string Str;
         std::vector<Value> Arr;
-        std::vector<std::pair<std::string, Value>> Obj;
+        std::vector<Member> Obj;
+    };
+    // C++20 needs a complete Value here, which a pair inside it would not have.
+    struct Member {
+        std::string Name;
+        Value Content;
     };
 
     Value Parse() {
@@ -814,7 +820,7 @@ private:
             skipWs();
             if (peek() != ':') throw OpenFmod::FormatError("Expected ':' in JSON object");
             ++pos;
-            v.Obj.emplace_back(std::move(key), parseValue());
+            v.Obj.push_back({std::move(key), parseValue()});
             skipWs();
             const char c = peek();
             if (c == '}') {
