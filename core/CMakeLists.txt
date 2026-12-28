@@ -5,6 +5,7 @@ add_library(OpenFmod STATIC
     src/Bank/Catalog.cpp
     src/Bank/Sources.cpp
     src/Bank/Patcher.cpp
+    src/Bank/SoundEditor.cpp
     src/Bank/Inspector.cpp
     src/Bank/Builder.cpp
     src/Bank/Document.cpp
@@ -20,6 +21,7 @@ add_library(OpenFmod STATIC
     src/Sound/Decode.cpp
     src/Sound/Writer.cpp
     src/Sound/Editor.cpp
+    src/Sound/Encryption.cpp
     src/Sound/Vorbis/Setup.cpp
     src/Sound/Vorbis/KnownSetups.cpp
     src/Sound/Vorbis/LowRate.cpp

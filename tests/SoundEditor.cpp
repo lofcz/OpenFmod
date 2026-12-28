@@ -1,10 +1,12 @@
 #include "OpenFmod/Bank/Container.hpp"
 #include "OpenFmod/Bank/Patcher.hpp"
+#include "OpenFmod/Bank/SoundEditor.hpp"
 #include "OpenFmod/Bank/Sources.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Binary/Md5.hpp"
 #include "OpenFmod/Sound/Decode.hpp"
 #include "OpenFmod/Sound/Editor.hpp"
+#include "OpenFmod/Sound/Encryption.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "Data/Writer.hpp"
 #include <algorithm>
@@ -290,10 +292,72 @@ void checkBankEditor() {
     require(difference(Sound::DecodeSample(bank, 1), Sound::DecodeSample(original, 1)) < 0.005, "Converted audio differs");
     rejection([] { Sound::BankEditor(Sound::CodecId::Vorbis).Write(); }, "Empty sound bank accepted");
 }
+
+void checkSoundEditor() {
+    const std::vector<std::string> sounds{Sound::WriteFsb5Pcm16(std::vector{tone("a", 100), tone("b", 50), tone("c", 60)}),
+        Sound::WriteFsb5Pcm16(std::vector{tone("d", 70)})};
+    const auto bank = makeBank(sounds, {{0, 2}, {1, 0}, {0, 0}}, true);
+    Bank::SoundEditor editor(bank);
+    require(editor.Write() == bank, "Unchanged sounds wrote another bank");
+
+    auto unused = editor;
+    unused.Get(0).Remove(0);
+    require(rejection([&] { unused.Write(); }, "Removal of a used sample accepted").find("wave {00000003") != std::string::npos,
+        "The error does not name the wave");
+
+    editor.Get(0).Remove(1);
+    const auto index = editor.Add(Sound::CodecId::PcmFloat);
+    editor.Get(index).Add(tone("new", 40));
+    const auto output = editor.Write();
+    const auto sources = readSources(output);
+    require(sources.Banks.size() == 3 && sources.Banks[2].Samples[0].Name == "new", "New sound bank misread");
+    Bank::Guid id{};
+    for (const auto& [wave, name] : std::vector<std::pair<unsigned char, std::string>>{{1, "c"}, {2, "d"}, {3, "a"}}) {
+        id[0] = wave;
+        require(sources.Require(id).Name == name, "A wave lost its sample");
+    }
+
+    Bank::SoundEditor file(sounds[1]);
+    file.Get(0).SetName(0, "renamed");
+    require(Sound::ReadBank(file.Write()).Samples[0].Name == "renamed", "FSB5 file not edited");
+    rejection([&] { file.Add(Sound::CodecId::Pcm16); }, "Second sound bank added to an FSB5 file");
+}
+
+void checkEncryption() {
+    const std::vector<std::string> sounds{Sound::WriteFsb5Pcm16(std::vector{tone("a", 100)}), Sound::WriteFsb5Pcm16(std::vector{tone("b", 90)})};
+    const auto encrypted = Sound::EncryptFsb5(sounds[0], "Key");
+    // 'F' ^ 'K' = 0x0d and 'S' ^ 'e' = 0x36, bits reversed.
+    require(encrypted[0] == '\xb0' && encrypted[1] == '\x6c', "Wrong encryption");
+    require(Sound::DecryptFsb5(encrypted, "Key") == sounds[0], "Decryption does not undo encryption");
+
+    const auto plain = makeBank(sounds, {{0, 0}, {1, 0}}, true);
+    auto bank = plain;
+    for (const auto& range : Bank::ReadSoundRanges(plain, Bank::ReadContainer(plain))) {
+        bank.replace(range.Offset, range.Size, Sound::EncryptFsb5(plain.substr(range.Offset, range.Size), "Key"));
+    }
+    require(Bank::HasEncryptedSounds(bank) && !Bank::HasEncryptedSounds(plain), "Encryption not noticed");
+    require(Bank::DecryptSounds(bank, "Key") == plain && Bank::DecryptSounds(plain, "") == plain, "Bank decrypted wrongly");
+    require(rejection([&] { Bank::SoundEditor{bank}; }, "Encrypted bank read without a key").find("key") != std::string::npos
+        && rejection([&] { Bank::SoundEditor(bank, "key"); }, "Encrypted bank read with a wrong key").find("key") != std::string::npos,
+        "Unclear key error");
+
+    Bank::SoundEditor editor(bank, "Key");
+    require(editor.Write() == bank, "Unchanged encrypted bank written differently");
+    editor.Get(1).SetName(0, "renamed");
+    editor.Get(editor.Add(Sound::CodecId::Pcm16)).Add(tone("new", 40));
+    const auto output = editor.Write();
+    require(output.find("FSB5") == std::string::npos, "Edited sounds were left without encryption");
+    const auto sources = Bank::DecryptSounds(output, "Key");
+    const auto read = readSources(sources);
+    require(read.Banks.size() == 3 && read.Banks[1].Samples[0].Name == "renamed" && read.Banks[2].Samples[0].Name == "new",
+        "Edited encrypted bank misread");
+}
 }
 void CheckSoundEditor() {
     checkSoundChunks();
     checkLayout();
     checkEncoders();
     checkBankEditor();
+    checkSoundEditor();
+    checkEncryption();
 }

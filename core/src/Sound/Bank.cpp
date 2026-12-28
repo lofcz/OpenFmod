@@ -45,7 +45,7 @@ const char* CodecName(std::uint32_t codec) {
 }
 Bank ReadBank(std::string_view bytes) {
     Binary::Reader reader(bytes);
-    if (reader.Read(4) != "FSB5") throw FormatError("Expected FSB5 sound bank");
+    if (reader.Read(4) != "FSB5") throw FormatError("Expected FSB5 sound bank: the data is encrypted or damaged");
     if (reader.Unsigned(4) != 1) throw FormatError("Unsupported sound bank version");
     const auto count = reader.Unsigned(4);
     const auto headerSize = reader.Unsigned(4);
