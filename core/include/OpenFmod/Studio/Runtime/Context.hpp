@@ -56,6 +56,10 @@ private:
     std::vector<std::shared_ptr<EventInstance>> retained;
     std::map<Bank::Guid, std::uint64_t> lastStarts;
     std::uint64_t launchSequence{};
+    // What the last look for crowded events saw. Only a start can crowd one.
+    bool crowded{true};
+    std::uint64_t crowdedLaunch{};
+    std::uint64_t crowdedRevision{};
     std::vector<SnapshotLayer> snapshots;
     std::vector<std::function<void()>> pendingCommands;
     bool rendering{};

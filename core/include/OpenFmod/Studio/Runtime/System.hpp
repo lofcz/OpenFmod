@@ -1,5 +1,6 @@
 #ifndef OPENFMOD_STUDIO_RUNTIME_SYSTEM_HPP
 #define OPENFMOD_STUDIO_RUNTIME_SYSTEM_HPP
+#include "OpenFmod/Audio/Graph.hpp"
 #include "OpenFmod/Studio/Playback/Sound.hpp"
 #include <memory>
 #include "OpenFmod/Sound/Vorbis/ISetupCache.hpp"
@@ -47,6 +48,10 @@ public:
     // FMOD's DSP buffer length, 1024 frames unless set. Many events sound two
     // blocks after their start and streaming ones 8192 frames; 0 turns it off.
     void SetMixBlock(std::uint32_t frames);
+    // How many voices play and are heard at once, chosen by the priority of
+    // their event and their level. Without limits, the default, all are heard.
+    void SetVoiceLimits(const Audio::VoiceLimits& limits);
+    Audio::VoiceCount CountVoices() const;
     void SetProgrammerSoundFactory(ProgrammerSoundFactory factory);
     void Render(float* stereo, std::size_t frames, RenderProfile* profile = nullptr);
     void StopAll(bool immediate = true);

@@ -92,6 +92,10 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     }
     throw FormatError("Invalid sound loading mode");
 }
+bool SourceLibrary::IsCompressed(const Bank::Guid& wave) const {
+    return library.Require<Sound::Sample>(wave).Codec == static_cast<std::uint32_t>(Sound::CodecId::Vorbis)
+        && library.GetOwner<Sound::Sample>(wave)->Sources.Waves.at(wave).Mode == Bank::LoadingMode::Compressed;
+}
 void SourceLibrary::Invalidate(const Bank::Guid& wave) {
     const std::lock_guard lock(mutex);
     decoded.erase(wave);

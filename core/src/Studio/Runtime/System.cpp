@@ -85,6 +85,8 @@ void System::SetMixBlock(std::uint32_t frames) {
     context->MixBlock = frames;
     context->Buses.SetSendDelay(frames);
 }
+void System::SetVoiceLimits(const Audio::VoiceLimits& limits) { context->Buses.SetVoiceLimits(limits); }
+Audio::VoiceCount System::CountVoices() const { return context->Buses.CountVoices(); }
 void System::SetProgrammerSoundFactory(ProgrammerSoundFactory factory) { context->Programmer = std::move(factory); }
 void System::Render(float* stereo, std::size_t frames, RenderProfile* profile) { context->Render(stereo, frames, profile); }
 void System::StopAll(bool immediate) { context->StopAll(immediate); }

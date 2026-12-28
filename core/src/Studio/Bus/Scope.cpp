@@ -8,7 +8,7 @@ std::uint64_t BusGraph::CreateScope(const Event& event, std::uint64_t parentScop
     if (parentScope && !scopes.count(parentScope)) throw FormatError("Unknown parent bus scope");
     Refresh();
     const auto id = nextScope++;
-    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope, {}, {}};
+    Scope scope{event.MasterBus, input.value_or(event.InputBus), {event.MasterBus}, parentScope, {}, {}, event.Priority};
     scope.Local.insert(event.Groups.begin(), event.Groups.end());
     scopes.emplace(id, std::move(scope));
     try {
@@ -31,6 +31,23 @@ std::uint64_t BusGraph::CreateScope(const Event& event, std::uint64_t parentScop
 void BusGraph::SetPaused(std::uint64_t scope, bool paused) {
     for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node)
         graph.SetPaused(node->second.AudioId, paused);
+}
+Audio::VoiceCount BusGraph::CountVoices(std::uint64_t scope) const {
+    Audio::VoiceCount result;
+    for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node) {
+        const auto count = graph.CountVoices(node->second.AudioId);
+        result.Total += count.Total;
+        result.Audible += count.Audible;
+    }
+    return result;
+}
+std::optional<std::uint64_t> BusGraph::FramesUntilNextEnd(std::uint64_t scope) const {
+    std::optional<std::uint64_t> result;
+    for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node) {
+        const auto end = graph.FramesUntilNextEnd(node->second.AudioId);
+        if (end && (!result || *end < *result)) result = end;
+    }
+    return result;
 }
 void BusGraph::SetSilent(std::uint64_t scope, bool silent) {
     for (auto node = nodes.lower_bound({scope, {}}); node != nodes.end() && node->first.first == scope; ++node)
@@ -108,6 +125,7 @@ void BusGraph::prune() {
 }
 void BusGraph::removeNodes(const NodeRemoval& removed) {
     if (removed.empty()) return;
+    modulatedDirty = true;
     std::set<std::pair<std::uint64_t, std::uint64_t>> expired;
     for (const auto& edge : connections)
         if (removed.count(edge.first) || removed.count(edge.second)) expired.insert(edge);

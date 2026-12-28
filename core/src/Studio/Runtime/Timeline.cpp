@@ -91,6 +91,19 @@ void EventState::Prepare(std::uint32_t ticks) {
     plannedPosition = Transport->GetPosition();
     plannedUntil = target;
 }
+bool EventState::TryRest(std::uint64_t until) {
+    // What moves by itself, or moves others, keeps to the fine steps.
+    if (!Routing || Snapshot || nested || nests || needsPrepare || pausedAt || cutTick || jump || !holdChanges.empty()
+        || held() || (State != PlaybackState::Playing && State != PlaybackState::Sustaining)
+        || Context->Buses.CountVoices(Routing->Scope).Audible) return false;
+    const auto now = Context->Clock.GetTick();
+    Prepare(static_cast<std::uint32_t>(until - now));
+    if (const auto next = NextBoundary()) until = std::min(until, *next);
+    if (const auto end = Context->Buses.FramesUntilNextEnd(Routing->Scope))
+        until = std::min(until, now + *end * 48000 / Context->SampleRate);
+    restUntil = until;
+    return true;
+}
 void EventState::collectMarkers(std::uint64_t now) {
     if (orderedMarkers.empty() || now <= markerTick) return;
     const auto& markers = Timeline->Definition.Markers;

@@ -26,6 +26,17 @@ void Panner::Process(float* stereo, std::size_t frames) {
         }
     }
 }
+void Panner::Skip(std::size_t frames) {
+    // The mono and the stereo way each run only while they are in use.
+    const auto run = [frames](auto& current, const auto& wanted, const auto& change, std::uint32_t& left) {
+        if (!left) return;
+        if (frames >= left) { current = wanted; left = 0; return; }
+        for (std::size_t index = 0; index < current.size(); ++index) current[index] += change[index] * static_cast<float>(frames);
+        left -= static_cast<std::uint32_t>(frames);
+    };
+    run(matrix, target, increment, remaining);
+    run(monoMatrix, monoTarget, monoIncrement, monoRemaining);
+}
 void Panner::ProcessMono(const float* input, float* stereo, std::size_t frames) {
     if ((frames && (!input || !stereo || input == stereo)) || frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid mono panner buffer");
     for (std::size_t frame = 0; frame < frames; ++frame) {

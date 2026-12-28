@@ -36,6 +36,7 @@ void Voice::SetGain(float value) {
     if (gainRemaining) gainIncrement = (value - currentGain) / gainRemaining;
     else currentGain = value;
 }
+void Voice::SetHeard(bool value) { heard = value; }
 void Voice::SetPitch(float value) {
     if (!std::isfinite(value) || value < 0) throw FormatError("Invalid voice pitch");
     settings.Pitch = value;
@@ -119,6 +120,17 @@ VoiceProgress Voice::Skip(std::size_t frames, float masterPitch) {
     std::size_t output = static_cast<std::size_t>(std::min<std::uint64_t>(settings.DelayFrames, frames));
     settings.DelayFrames -= output;
     const auto playing = [&] { return settings.DelayFrames != 0 || settings.Repeats != 0 || position < endFrame; };
+    // In one step unless the end or a turn of the loop lies on the way.
+    const auto left = frames - output;
+    const auto target = position + step * static_cast<double>(left);
+    if (left && target < static_cast<double>(settings.Repeats ? settings.LoopEnd : endFrame)) {
+        fadePosition += static_cast<std::uint32_t>(std::min<std::size_t>(settings.FadeInFrames - std::min(fadePosition, settings.FadeInFrames), left));
+        const auto turned = static_cast<std::uint32_t>(std::min<std::size_t>(gainRemaining, left));
+        gainRemaining -= turned;
+        if (turned) currentGain = gainRemaining ? currentGain + gainIncrement * static_cast<float>(turned) : settings.Gain;
+        position = target;
+        return {frames, playing()};
+    }
     for (; output < frames; ++output) {
         advanceLoop();
         if (position >= endFrame) return {output, false};
@@ -129,7 +141,7 @@ VoiceProgress Voice::Skip(std::size_t frames, float masterPitch) {
     return {frames, playing()};
 }
 std::size_t Voice::mixStretch(float* stereo, std::size_t frames, float masterGain, double step) {
-    if (gainRemaining || fadePosition < settings.FadeInFrames || buffered < 2 || position < bufferBegin) return 0;
+    if (gainRemaining || !heard || heardLevel != heardRamp || fadePosition < settings.FadeInFrames || buffered < 2 || position < bufferBegin) return 0;
     // Every frame and the one after it lie in the buffer, before the end and
     // before a loop turns back.
     auto last = std::min<std::uint64_t>(bufferBegin + buffered, endFrame);
@@ -193,9 +205,17 @@ VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, fl
     if (!std::isfinite(settings.Gain * masterGain)) throw FormatError("Voice gain overflow");
     const auto step = rateStep(masterPitch);
     if (!frames) return {0, settings.DelayFrames != 0 || settings.Repeats != 0 || position < endFrame};
+    if (heardLevel == (heard ? heardRamp : 0)) return heard ? resample(stereo, frames, masterGain, step) : Skip(frames, masterPitch);
+    const auto edge = std::min<std::size_t>(frames, heard ? heardRamp - heardLevel : heardLevel);
+    const auto turned = resample(stereo, edge, masterGain, step);
+    if (!turned.Playing || edge == frames) return turned;
+    const auto rest = Mix(stereo + edge * outputChannels, frames - edge, masterGain, masterPitch);
+    return {edge + rest.Frames, rest.Playing};
+}
+VoiceProgress Voice::resample(float* stereo, std::size_t frames, float masterGain, double step) {
     std::size_t output = static_cast<std::size_t>(std::min<std::uint64_t>(settings.DelayFrames, frames));
     settings.DelayFrames -= output;
-    if (step == 1 && !settings.Repeats && !gainRemaining && fadePosition >= settings.FadeInFrames && std::trunc(position) == position) {
+    if (step == 1 && !settings.Repeats && !gainRemaining && heard && heardLevel == heardRamp && fadePosition >= settings.FadeInFrames && std::trunc(position) == position) {
         auto frame = static_cast<std::uint64_t>(position);
         const auto gain = currentGain * masterGain;
         while (output < frames && frame < endFrame) {
@@ -224,7 +244,7 @@ VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, fl
         else if (next == endFrame) next = frame;
         const auto mix = [&](const float* first, const float* second) {
             const auto fade = fadePosition < settings.FadeInFrames ? static_cast<float>(fadePosition++) / settings.FadeInFrames : 1;
-            const auto gain = currentGain * masterGain * fade;
+            const auto gain = currentGain * masterGain * fade * (heardLevel == heardRamp ? 1 : static_cast<float>(heardLevel) / heardRamp);
             for (std::size_t channel = 0; channel < outputChannels; ++channel) {
                 stereo[output * outputChannels + channel] += (first[channel] + (second[channel] - first[channel]) * fraction) * gain;
             }
@@ -239,6 +259,8 @@ VoiceProgress Voice::Mix(float* stereo, std::size_t frames, float masterGain, fl
             const auto second = fraction ? readFrame(next) : first;
             mix(first.data(), second.data());
         }
+        if (heard) heardLevel += heardLevel != heardRamp;
+        else if (heardLevel) --heardLevel;
         if (gainRemaining) currentGain = --gainRemaining ? currentGain + gainIncrement : settings.Gain;
         position += step;
     }

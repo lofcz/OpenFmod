@@ -125,6 +125,14 @@ void EffectProcessor::SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap
     }
     sidechains = std::move(sources);
 }
+float EffectProcessor::Audibility() const {
+    const auto standard = std::get_if<StandardEffect>(&unit);
+    return standard && !bypassed ? standard->FaderGain() : PannerGain();
+}
+bool EffectProcessor::Settles() const {
+    if (const auto standard = std::get_if<StandardEffect>(&unit)) return standard->IsFilter();
+    return !Remembers() || std::holds_alternative<Audio::ThreeBandEq>(unit) || std::holds_alternative<Audio::MultibandEq>(unit);
+}
 void EffectProcessor::SetBypassed(bool value) { bypassed = value; }
 void EffectProcessor::Process(float* stereo, std::size_t frames) {
     if ((frames && !stereo) || frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid effect output buffer");

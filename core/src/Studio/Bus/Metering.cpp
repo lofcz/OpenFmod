@@ -19,8 +19,14 @@ void BusGraph::updateEffects(std::size_t frames) {
     // reuse global effects, and only while their library and inputs agree.
     const bool refresh = effectsDirty || registryRevision != library.GetRevision();
     effectsDirty = true;
-    for (auto& [identity, node] : nodes) {
-        if (!refresh && node.EffectProperties.empty()) continue;
+    if (modulatedDirty) {
+        modulated.clear();
+        for (auto& entry : nodes) if (!entry.second.EffectProperties.empty()) modulated.push_back(&entry);
+        modulatedDirty = false;
+    }
+    for (auto* entry : modulated) {
+        const auto& identity = entry->first;
+        auto& node = entry->second;
         // Scoped effects may have been updated externally by the owning event.
         bool changed = refresh;
         for (auto& [id, properties] : node.EffectProperties) {
@@ -59,6 +65,10 @@ void BusGraph::updateEffects(std::size_t frames) {
             }
         }
         if (changed) applySnapshots(node);
+    }
+    if (refresh) for (auto& [identity, node] : nodes) {
+        if (node.EffectProperties.empty()) applySnapshots(node);
+        static_cast<void>(identity);
     }
     effectsDirty = false;
 }

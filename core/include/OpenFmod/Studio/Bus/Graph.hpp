@@ -12,6 +12,13 @@ public:
     BusGraph(const Library& library, std::uint32_t sampleRate, Audio::Mixer::Access access = Audio::Mixer::Access::Synchronized);
     void SetSendDelay(std::size_t frames);
     void Refresh();
+    void SetVoiceLimits(const Audio::VoiceLimits& limits) { graph.SetVoiceLimits(limits); }
+    Audio::VoiceCount CountVoices() const { return graph.CountVoices(); }
+    bool LimitsVoices() const { return graph.LimitsVoices(); }
+    std::uint64_t GetRanking() const { return graph.GetRanking(); }
+    std::optional<std::uint64_t> FramesUntilNextEnd(std::uint64_t scope) const;
+    // Those of an event itself, without the events nested in it.
+    Audio::VoiceCount CountVoices(std::uint64_t scope) const;
     float Audibility(std::uint64_t scope, bool spatial = true, const Bank::Guid& stopBus = {}) const;
     bool OwnsOutput(const Bank::Guid& bank) const;
     void ClearOutput();
@@ -45,6 +52,7 @@ private:
         std::uint64_t Parent{};
         std::shared_ptr<const AutomationBindings> Bindings;
         std::set<std::uint64_t> External;
+        std::uint32_t Priority{};
     };
     struct SendRoute {
         std::shared_ptr<const Send> Model;
@@ -89,6 +97,9 @@ private:
     SnapshotMix snapshots;
     std::map<std::uint64_t, Scope> scopes;
     std::map<Key, Node> nodes;
+    // Those with effect properties, in the same order. Usually few.
+    std::vector<std::map<Key, Node>::value_type*> modulated;
+    bool modulatedDirty{true};
     struct EffectCache {
         std::shared_ptr<const Effect> Model;
         EffectProcessor Prototype;

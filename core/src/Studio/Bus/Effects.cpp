@@ -24,6 +24,7 @@ std::vector<std::shared_ptr<PropertySet>> BusGraph::BindEffects(std::uint64_t sc
             if (model->Properties.empty()) continue;
             auto properties = effectProperties(library, *model, *owner.Bindings, random);
             node.EffectProperties[id] = properties;
+            modulatedDirty = true;
             result.push_back(std::move(properties));
         }
     }

@@ -101,6 +101,8 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
         Virtualize();
         std::chrono::steady_clock::duration busTime{};
         std::size_t frame = 0;
+        std::size_t restFrame = 0;
+        auto ranking = Buses.GetRanking();
         while (frame < frames) {
             const auto block = std::min<std::size_t>(64, frames - frame);
             auto after = Clock;
@@ -109,21 +111,33 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
             std::size_t prepared = Events.size();
             // The transport and PCM mixer must see the same bus pitch, even
             // on the first block after a snapshot parameter changes.
+            // Once per mix block, let those rest that nobody hears.
+            std::uint64_t restTick = 0;
+            if (Buses.LimitsVoices() && frame >= restFrame) {
+                restFrame = std::min<std::size_t>(frames, frame + std::max<std::size_t>(MixBlock, block));
+                auto ahead = Clock;
+                ahead.Advance(restFrame - frame);
+                restTick = ahead.GetTick();
+            }
             snapshots.clear();
             for (std::size_t i = 0; i < prepared && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
+                if (event->state->Rests()) continue;
                 if (!event->state->NeedsPrepare() || !event->state->Transport)
                     dispatch(event, [&] { event->state->Update(); });
                 if (event->IsPlaying()) collectSnapshot(event);
             }
             Buses.SetSnapshots(snapshots);
-            for (std::size_t i = 0; i < prepared && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying())
-                dispatch(event, [&] { event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick())); });
+            for (std::size_t i = 0; i < prepared && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying() && !event->state->Rests())
+                dispatch(event, [&] {
+                    if (!restTick || !event->state->TryRest(restTick)) event->state->Prepare(static_cast<std::uint32_t>(endTick - Clock.GetTick()));
+                });
             std::size_t remaining = block;
             while (remaining) {
                 for (unsigned pass = 0;; ++pass) {
                     if (pass == 100) throw FormatError("Event commands contain an instantaneous start cycle");
                     for (std::size_t i = 0; i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
                         if (i > prepared + 1000) throw FormatError("Nested events contain an instantaneous start cycle");
+                        if (event->state->Rests()) continue;
                         dispatch(event, [&] {
                             const auto remainingTicks = static_cast<std::uint32_t>(endTick - Clock.GetTick());
                             if (i >= prepared || event->state->NeedsPrepare()) event->state->Prepare(remainingTicks);
@@ -144,6 +158,10 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                 auto count = remaining;
                 const auto eventCount = Events.size();
                 for (std::size_t i = 0; i < eventCount && i < Events.size(); ++i) if (auto event = Events[i].lock(); event && event->IsPlaying()) {
+                    if (event->state->Rests()) {
+                        count = std::min<std::uint64_t>(count, Clock.FramesUntil(event->state->RestsUntil()));
+                        continue;
+                    }
                     dispatch(event, [&] {
                         if (const auto next = event->state->NextBoundary()) {
                             if (*next <= Clock.GetTick()) throw FormatError("Event scheduler did not consume a due boundary");
@@ -160,6 +178,12 @@ void RuntimeContext::Render(float* stereo, std::size_t frames, RenderProfile* pr
                 Buses.Render(stereo + frame * 2, count);
                 if (profile) busTime += std::chrono::steady_clock::now() - busStarted;
                 Clock.Advance(count);
+                // Those that have become heard go on in fine steps.
+                if (ranking != Buses.GetRanking()) {
+                    ranking = Buses.GetRanking();
+                    for (const auto& entry : Events) if (auto event = entry.lock(); event && event->state->Rests()
+                        && event->CountVoices().Audible) event->state->Wake();
+                }
                 Globals.Advance(static_cast<double>(count) / SampleRate);
                 frame += count;
                 remaining -= count;

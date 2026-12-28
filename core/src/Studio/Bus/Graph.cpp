@@ -65,6 +65,7 @@ std::uint64_t BusGraph::resolve(const Bank::Guid& bus, std::uint64_t scope, Even
         const auto started = now();
         node.AudioId = graph.AddBus(parentId, static_cast<Audio::SpeakerMode>(model->ChannelLayout));
         const auto audioId = node.AudioId;
+        if (identity.first) graph.SetPriority(audioId, scopes.at(identity.first).Priority);
         const auto allocated = now();
         try {
             attach(node, model->PreEffects, Audio::ProcessingStage::BeforeFader, identity.first != 0);
@@ -86,6 +87,7 @@ std::uint64_t BusGraph::resolve(const Bank::Guid& bus, std::uint64_t scope, Even
                 });
             });
             nodes.emplace(identity, std::move(node));
+            modulatedDirty = true;
             connectionsDirty = connectionsDirty || needsConnections;
         } catch (...) {
             graph.RemoveBus(audioId);

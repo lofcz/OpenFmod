@@ -20,6 +20,7 @@ void SoundPlayback::Start(const SoundStart& position, const AutomationInput& inp
     Audio::VoiceSettings settings;
     if (const auto* wave = std::get_if<WaveInstrument>(&model->Definition.Source)) {
         settings = SoundPosition(library.Require<Sound::Sample>(wave->Source), start);
+        settings.Compressed = sources.IsCompressed(wave->Source);
         source = sources.Create(wave->Source);
     } else if (const auto* request = std::get_if<ProgrammerInstrument>(&model->Definition.Source)) {
         if (!programmer) throw FormatError("Programmer instrument requires a sound provider: " + request->Name);

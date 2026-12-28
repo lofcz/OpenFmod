@@ -1,5 +1,6 @@
 #ifndef OPENFMOD_STUDIO_RUNTIME_EVENT_HPP
 #define OPENFMOD_STUDIO_RUNTIME_EVENT_HPP
+#include "OpenFmod/Audio/Graph.hpp"
 #include "OpenFmod/Studio/Playback/Control/IEventVoice.hpp"
 #include <cstdint>
 #include <string>
@@ -38,6 +39,8 @@ public:
     std::vector<TimelineMarkerEvent> ConsumeMarkers();
     // Whether louder instances of the event took its place: it runs on unheard.
     bool IsVirtual() const;
+    // The voices that play for it now, and how many of them are heard.
+    Audio::VoiceCount CountVoices() const;
     bool IsOneshot() const;
     const Bank::Guid& GetId() const;
 private:

@@ -49,6 +49,7 @@ EventState::EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid
             auto instance = Context->Create(child, Routing, bus);
             instance->GetDetails().Parameters.Inherit(Parameters, instrument);
             instance->GetDetails().blockOrigin = blockOrigin;
+            nests = true;
             return instance;
         }, *this,
         [this](const auto& name) {
@@ -178,6 +179,7 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     Update();
 }
 void EventState::Seek(std::uint32_t ticks) {
+    Wake();
     // An event that fades out goes on doing so from the new position. Without
     // such a fade its instruments have ended and there is nothing to move.
     if (State == PlaybackState::Stopping && !fading) return;
@@ -208,6 +210,7 @@ void EventState::SetPaused(bool value) {
     freeze();
 }
 void EventState::Hold(bool value) {
+    Wake();
     if (holding == value) return;
     holding = value;
     if (State == PlaybackState::Stopped) return;
@@ -225,6 +228,7 @@ void EventState::applyHolds() {
     }
 }
 void EventState::freeze() {
+    Wake();
     const bool value = busFrozen || heldFrozen || parentFrozen;
     if (pausedAt.has_value() == value) return;
     if (value) pausedAt = Context->Clock.GetTick();
@@ -248,6 +252,7 @@ void EventState::freeze() {
 }
 void EventState::Stop(bool immediate) {
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
+    Wake();
     const auto resume = [this] {
         holdChanges.clear();
         heldFrozen = busFrozen = parentFrozen = false;

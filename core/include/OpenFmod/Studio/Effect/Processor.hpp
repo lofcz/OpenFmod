@@ -22,6 +22,10 @@ public:
     void SetSidechains(std::vector<std::shared_ptr<Audio::SignalTap>> sources);
     void Process(float* stereo, std::size_t frames) override;
     bool Remembers() const override { return !std::holds_alternative<Audio::Panner>(unit); }
+    bool Settles() const override;
+    // As in FMOD only panners and faders count, not filters or dynamics.
+    float Audibility() const override;
+    void Skip(std::size_t frames) override { if (const auto panner = std::get_if<Audio::Panner>(&unit); panner && !bypassed) panner->Skip(frames); }
     Audio::SpeakerMode GetOutputLayout(Audio::SpeakerMode input) const override;
     void Process(const float* input, float* output, std::size_t frames, Audio::SpeakerMode inputLayout) override;
     void ProcessWithSidechain(float* stereo, std::size_t frames, const float* sidechain, std::size_t channels);

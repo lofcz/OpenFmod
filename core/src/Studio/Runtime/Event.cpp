@@ -21,6 +21,9 @@ void EventInstance::End(bool cutOff) { state->End(cutOff); }
 bool EventInstance::IsPlaying() const { return state->State != PlaybackState::Stopped; }
 PlaybackState EventInstance::GetState() const { return state->State; }
 bool EventInstance::IsVirtual() const { return state->Virtual; }
+Audio::VoiceCount EventInstance::CountVoices() const {
+    return state->Routing ? state->Context->Buses.CountVoices(state->Routing->Scope) : Audio::VoiceCount{};
+}
 std::uint32_t EventInstance::GetTimelinePosition() const { return state->GetPosition(); }
 std::vector<TimelineMarkerEvent> EventInstance::ConsumeMarkers() { return state->ConsumeMarkers(); }
 bool EventInstance::IsOneshot() const { return state->Oneshot; }

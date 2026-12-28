@@ -43,6 +43,8 @@ public:
     explicit Panner(const PannerSettings& settings);
     void Configure(const PannerSettings& settings, std::uint32_t rampFrames = 64);
     void Process(float* stereo, std::size_t frames) override;
+    // Finishes a change of position that is under way as silence passes.
+    void Skip(std::size_t frames);
     void ProcessMono(const float* input, float* stereo, std::size_t frames);
 private:
     std::array<float, 4> matrix;

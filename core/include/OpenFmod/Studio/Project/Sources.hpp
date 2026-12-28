@@ -14,6 +14,8 @@ public:
     void SetPcmCache(std::shared_ptr<IPcmCache> cache);
     void Prepare(const Bank::Guid& wave, bool decodeCompressed = false);
     std::unique_ptr<Audio::IAudioSource> Create(const Bank::Guid& wave);
+    // Whether the bank wants it decoded from memory as it plays.
+    bool IsCompressed(const Bank::Guid& wave) const;
     void Invalidate(const Bank::Guid& wave);
     void PruneDecoded();
 private:

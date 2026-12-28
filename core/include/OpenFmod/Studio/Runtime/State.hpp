@@ -32,6 +32,12 @@ public:
     bool Virtual{};
     void End(bool cutOff);
     bool NeedsPrepare() const { return needsPrepare; }
+    // An event of which no voice is heard needs no fine steps. It is prepared
+    // for some time ahead and rests until its next boundary in it.
+    bool TryRest(std::uint64_t until);
+    bool Rests() const { return Context->Clock.GetTick() < restUntil; }
+    std::uint64_t RestsUntil() const { return restUntil; }
+    void Wake() { restUntil = 0; }
     void Prepare(std::uint32_t ticks);
     void Update();
     std::optional<std::uint64_t> NextBoundary() const;
@@ -87,6 +93,8 @@ private:
     bool parentFrozen{};
     bool parentVirtual{};
     bool needsPrepare{};
+    std::uint64_t restUntil{};
+    bool nests{};
     // Until then only the levels of the event run, not its timeline.
     std::uint64_t heldUntil{};
     double heldElapsed{};

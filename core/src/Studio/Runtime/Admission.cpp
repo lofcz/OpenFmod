@@ -167,6 +167,10 @@ bool RuntimeContext::Admit(EventInstance& event) {
 // heard, the newest of equal ones. The others run on in silence. One that
 // fades out keeps its place for as long as it is loud enough.
 void RuntimeContext::Virtualize() {
+    if (!crowded && crowdedLaunch == launchSequence && crowdedRevision == Resources.GetRevision()) return;
+    crowded = false;
+    crowdedLaunch = launchSequence;
+    crowdedRevision = Resources.GetRevision();
     std::vector<std::shared_ptr<EventInstance>> playing;
     std::map<Bank::Guid, std::vector<std::shared_ptr<EventInstance>>> limitedEvents;
     std::map<Bank::Guid, std::vector<std::shared_ptr<EventInstance>>> limitedBuses;
@@ -194,6 +198,7 @@ void RuntimeContext::Virtualize() {
     std::set<const EventInstance*> virtualized;
     const auto markVirtual = [&](const std::vector<std::shared_ptr<EventInstance>>& instances,
                                  std::size_t places, const Bank::Guid& stopBus) {
+        crowded = crowded || instances.size() > places;
         if (!places) {
             for (const auto& event : instances) virtualized.insert(event.get());
             return;

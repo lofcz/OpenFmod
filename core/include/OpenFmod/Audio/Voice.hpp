@@ -17,6 +17,8 @@ struct VoiceSettings {
     std::uint64_t LoopEnd{};
     std::int32_t Repeats{};
     std::optional<std::uint64_t> EndFrame;
+    // Decoded from memory as it plays. Such voices can have a limit of their own.
+    bool Compressed{};
 };
 struct VoiceProgress {
     std::size_t Frames{};
@@ -31,9 +33,15 @@ public:
     void SetGain(float value);
     void SetPitch(float value);
     void Finish();
+    // One that is not heard runs on as Skip does. Changes take a short ramp.
+    void SetHeard(bool value);
+    bool IsHeard() const { return heard; }
     std::optional<std::uint64_t> FramesUntilEnd(float masterPitch = 1) const;
 private:
     friend class Mixer;
+    friend class Graph;
+    static constexpr std::uint32_t heardRamp = 64;
+    VoiceProgress resample(float* stereo, std::size_t frames, float masterGain, double step);
     bool measureActive(float masterGain, float masterPitch, std::optional<std::uint64_t>& remaining) const;
     std::optional<std::uint64_t> framesUntilEnd(double step) const;
     struct CachedFrame {
@@ -59,6 +67,12 @@ private:
     std::uint32_t gainRemaining{};
     std::uint32_t fadePosition{};
     std::uint64_t endFrame{};
+    bool heard{true};
+    std::uint32_t heardLevel{heardRamp};
+    // Its place among all voices of the graph by age; 0 before the first ranking.
+    std::uint64_t order{};
+    // A block of it has been mixed, heard or not.
+    bool begun{};
     std::array<float, 4096> buffer{};
     std::array<float, 4096> converted{};
     std::uint64_t bufferBegin{};
