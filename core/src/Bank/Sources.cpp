@@ -58,6 +58,12 @@ Sources ReadSources(std::string_view bytes, const Chunk& container) {
         }
         if (!result.Waves.emplace(id, wave).second) throw FormatError("Duplicate wave identity");
     }
+    for (const auto& chunk : project.Children) if (chunk.Id == "STBL") result.Table = ReadAudioTable(chunk.Data(bytes));
+    for (const auto& entry : result.Table.Entries) {
+        if (result.Table.SoundBank >= result.Banks.size() || entry.Sample >= result.Banks[result.Table.SoundBank].Samples.size()) {
+            throw FormatError("Audio table references a missing sound bank or sample");
+        }
+    }
     return result;
 }
 }

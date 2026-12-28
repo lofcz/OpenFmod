@@ -96,6 +96,15 @@ bool SourceLibrary::IsCompressed(const Bank::Guid& wave) const {
     return library.Require<Sound::Sample>(wave).Codec == static_cast<std::uint32_t>(Sound::CodecId::Vorbis)
         && library.GetOwner<Sound::Sample>(wave)->Sources.Waves.at(wave).Mode == Bank::LoadingMode::Compressed;
 }
+std::unique_ptr<Audio::IAudioSource> SourceLibrary::CreateFromTable(std::string_view key) {
+    auto sample = library.FindSound(key);
+    if (!sample) return nullptr;
+    if (sample->Codec == static_cast<std::uint32_t>(Sound::CodecId::Vorbis)) return streams->Create(std::move(sample));
+    auto data = std::make_shared<Audio::PcmData>();
+    data->Layout = {sample->Rate, sample->Channels, sample->Frames};
+    data->Samples = Sound::DecodeSample(*sample, streams->setup.get());
+    return std::make_unique<Audio::PcmSource>(std::move(data));
+}
 void SourceLibrary::Invalidate(const Bank::Guid& wave) {
     const std::lock_guard lock(mutex);
     decoded.erase(wave);

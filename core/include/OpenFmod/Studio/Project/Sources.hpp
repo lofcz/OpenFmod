@@ -16,6 +16,8 @@ public:
     std::unique_ptr<Audio::IAudioSource> Create(const Bank::Guid& wave);
     // Whether the bank wants it decoded from memory as it plays.
     bool IsCompressed(const Bank::Guid& wave) const;
+    // The sound of an audio table entry, or nothing when no loaded bank has the key.
+    std::unique_ptr<Audio::IAudioSource> CreateFromTable(std::string_view key);
     void Invalidate(const Bank::Guid& wave);
     void PruneDecoded();
 private:

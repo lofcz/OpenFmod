@@ -164,19 +164,36 @@ Guid DerivedGuid(std::string_view key) {
     result[8] = static_cast<std::uint8_t>((result[8] & 0x3fu) | 0x80u);
     return result;
 }
-namespace {
-// Bob Jenkins' lookup3 (public domain) for keys of at most 12 bytes.
-void lookup3(std::string_view key, std::uint32_t& first, std::uint32_t& second) {
+// Bob Jenkins' lookup3 (public domain).
+void Lookup3(std::string_view key, std::uint32_t& first, std::uint32_t& second) {
     const auto rotate = [](std::uint32_t value, int bits) { return value << bits | value >> (32 - bits); };
     const auto word = [&](std::size_t position) {
         std::uint32_t result = 0;
         for (std::size_t byte = 0; byte < 4 && position + byte < key.size(); ++byte) result |= static_cast<std::uint32_t>(static_cast<unsigned char>(key[position + byte])) << (byte * 8);
         return result;
     };
-    const auto start = 0xdeadbeefu + static_cast<std::uint32_t>(key.size()) + first;
-    auto a = start + word(0);
-    auto b = start + word(4);
-    auto c = start + second + word(8);
+    auto a = 0xdeadbeefu + static_cast<std::uint32_t>(key.size()) + first;
+    auto b = a;
+    auto c = a + second;
+    for (; key.size() > 12; key.remove_prefix(12)) {
+        a += word(0);
+        b += word(4);
+        c += word(8);
+        a -= c; a ^= rotate(c, 4); c += b;
+        b -= a; b ^= rotate(a, 6); a += c;
+        c -= b; c ^= rotate(b, 8); b += a;
+        a -= c; a ^= rotate(c, 16); c += b;
+        b -= a; b ^= rotate(a, 19); a += c;
+        c -= b; c ^= rotate(b, 4); b += a;
+    }
+    a += word(0);
+    b += word(4);
+    c += word(8);
+    if (key.empty()) {
+        first = c;
+        second = b;
+        return;
+    }
     c ^= b; c -= rotate(b, 14);
     a ^= c; a -= rotate(c, 11);
     b ^= a; b -= rotate(a, 25);
@@ -187,7 +204,6 @@ void lookup3(std::string_view key, std::uint32_t& first, std::uint32_t& second) 
     first = c;
     second = b;
 }
-}
 std::string ParameterNumber(const Guid& parameter) {
     std::string bytes;
     AppendGuid(bytes, parameter);
@@ -196,7 +212,7 @@ std::string ParameterNumber(const Guid& parameter) {
     // The four fields of a GUID, one after the other.
     std::size_t position = 0;
     for (const std::size_t size : {4u, 2u, 2u, 8u}) {
-        lookup3(std::string_view(bytes).substr(position, size), first, second);
+        Lookup3(std::string_view(bytes).substr(position, size), first, second);
         position += size;
     }
     std::string result;
@@ -237,13 +253,19 @@ TransitionFields::TransitionFields(std::string_view bytes) {
     Probability = skip(reader, 4);
     Flags = skip(reader, 4);
 }
+bool ClosesLoop(std::string_view transition) {
+    // The flag gives way to a transition timeline, the identity stays.
+    return (UnsignedAt(transition, TransitionFields(transition).Flags) & 2u)
+        || GuidAt(transition, 0) == Combined(GuidAt(transition, TransitionFields::Destination), LoopIdentity);
+}
 SequenceFields::SequenceFields(std::string_view bytes) {
     Binary::Reader reader(bytes);
     reader.Read(4);
     Curves = elements(reader);
-    Triggered = elements(reader);
+    // The other way round than on the timeline of an event.
     TimeLocked = elements(reader);
-    reader.Read(8);
+    Triggered = elements(reader);
+    SourceLength = skip(reader, 8);
     SourceFades = elements(reader);
     DestinationFades = elements(reader);
     FadeMapping = skip(reader, 16);

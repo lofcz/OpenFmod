@@ -15,6 +15,8 @@ public:
     void Unload(const Bank::Guid& id);
     void ExchangeSamples(Library& prepared, const Bank::Guid& id);
     std::shared_ptr<const Project> GetProject(const Bank::Guid& id) const;
+    /// The sound that an audio table of a loaded bank has under this key, or nothing.
+    std::shared_ptr<const Sound::Sample> FindSound(std::string_view key) const;
     /// Ignores the case of ASCII letters. Of several paths that differ in
     /// nothing else, the exact one wins, then the first in byte order.
     Bank::Guid FindId(const std::string& path) const;

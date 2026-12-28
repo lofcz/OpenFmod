@@ -67,6 +67,20 @@ void renumberWaves(std::string& bytes, const Chunk& project, const SoundPatch& p
         }
         writeU32Le(bytes, position, *map->second[sample]);
     }
+    for (const auto& chunk : project.Children) {
+        if (chunk.Id != "STBL") continue;
+        auto table = ReadAudioTable(chunk.Data(bytes));
+        const auto map = patch.Samples.find(table.SoundBank);
+        if (table.Entries.empty() || map == patch.Samples.end()) continue;
+        for (auto& entry : table.Entries) {
+            if (entry.Sample >= map->second.size() || !map->second[entry.Sample]) {
+                throw FormatError("Cannot remove sample " + std::to_string(entry.Sample) + " of sound bank "
+                    + std::to_string(table.SoundBank) + ": the audio table uses it");
+            }
+            entry.Sample = *map->second[entry.Sample];
+        }
+        bytes.replace(chunk.Offset, chunk.Size, WriteAudioTable(table));
+    }
 }
 }
 

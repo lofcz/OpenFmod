@@ -44,6 +44,8 @@ extern const Guid CursorIdentity; // Parameter to the mapping of its value.
 std::uint32_t SnapshotKey(const Guid& target, std::uint32_t property);
 // The same key always gives the same GUID, marked as a random one.
 Guid DerivedGuid(std::string_view key);
+// Bob Jenkins' hash of a key, which starts from both values and replaces them.
+void Lookup3(std::string_view key, std::uint32_t& first, std::uint32_t& second);
 // The 64-bit number by which games may name a parameter.
 std::string ParameterNumber(const Guid& parameter);
 
@@ -78,10 +80,14 @@ struct TransitionFields {
     std::size_t Flags{};
     explicit TransitionFields(std::string_view bytes);
 };
+// Whether a transition leads from the end of a loop region back to its start.
+bool ClosesLoop(std::string_view transition);
 struct SequenceFields {
+    static constexpr std::size_t Duration = 0;
     Range Curves;
     Range Triggered;
     Range TimeLocked;
+    std::size_t SourceLength{}; // The length of the destination follows.
     Range SourceFades;
     Range DestinationFades;
     std::size_t FadeMapping{};

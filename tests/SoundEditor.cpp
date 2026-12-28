@@ -44,7 +44,7 @@ Sound::SampleInput tone(const std::string& name, std::size_t frames, std::uint32
 using Waves = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
 
 // A bank whose sounds are in one "SND " chunk each, or together in one. It also
-// has an odd STBL, a HASH, and an unknown chunk after the sounds.
+// has an odd MUTE, a HASH, and an unknown chunk after the sounds.
 std::string makeBank(const std::vector<std::string>& sounds, const Waves& waves, bool separate) {
     std::string wavs;
     TestData::Append(wavs, waves.size(), 4);
@@ -63,7 +63,7 @@ std::string makeBank(const std::vector<std::string>& sounds, const Waves& waves,
         TestData::Append(version, 140, 4);
         return "FEV " + TestData::Chunk("FMT ", version) + TestData::Chunk("LIST", "PROJ"
             + TestData::Chunk("BNKI", std::string(16, '\1')) + TestData::Chunk("SNDH", table)
-            + TestData::Chunk("STDT", "") + TestData::Chunk("STBL", "odd") + TestData::Chunk("HASH", "hash")
+            + TestData::Chunk("STDT", "") + TestData::Chunk("STBL", "") + TestData::Chunk("MUTE", "odd") + TestData::Chunk("HASH", "hash")
             + TestData::Chunk("LIST", wavs));
     };
     std::string table;

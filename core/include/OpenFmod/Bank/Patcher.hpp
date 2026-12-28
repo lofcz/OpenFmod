@@ -14,7 +14,7 @@ struct SoundPatch {
     // FSB5 banks to append, each in a "SND " chunk of its own.
     std::vector<std::string> Added;
     // Sub-bank index => the new index of each of its old samples, unset for a
-    // removed one. Waves are renumbered; one that uses a removed sample is an error.
+    // removed one. Waves and audio tables are renumbered; one that uses a removed sample is an error.
     std::map<std::size_t, std::vector<std::optional<std::uint32_t>>> Samples;
 };
 

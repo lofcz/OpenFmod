@@ -291,6 +291,15 @@ void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
     revision = nextRevision;
     prepared.revision = nextPreparedRevision;
 }
+std::shared_ptr<const Sound::Sample> Library::FindSound(std::string_view key) const {
+    const auto hash = Bank::HashAudioKey(key);
+    for (const auto& [id, project] : projects) {
+        const auto& table = project->Sources.Table;
+        if (const auto* entry = table.Find(hash)) return {project, &project->Sources.Banks[table.SoundBank].Samples[entry->Sample]};
+        static_cast<void>(id);
+    }
+    return nullptr;
+}
 std::shared_ptr<const Project> Library::GetProject(const Bank::Guid& id) const {
     const auto found = projects.find(id);
     if (found == projects.end()) throw FormatError("Unknown loaded project");

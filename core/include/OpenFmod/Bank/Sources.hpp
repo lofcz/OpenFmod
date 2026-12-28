@@ -1,6 +1,7 @@
 #ifndef OPENFMOD_BANK_SOURCES_HPP
 #define OPENFMOD_BANK_SOURCES_HPP
 #include "OpenFmod/Bank/Identity.hpp"
+#include "OpenFmod/Bank/AudioTable.hpp"
 #include "OpenFmod/Bank/Container.hpp"
 #include "OpenFmod/Sound/Bank.hpp"
 #include <map>
@@ -14,6 +15,7 @@ struct Wave {
 struct Sources {
     std::vector<Sound::Bank> Banks;
     std::map<Guid, Wave> Waves;
+    AudioTable Table;
     const Sound::Sample& Require(const Guid& id) const;
 };
 // One embedded sound bank. `Chunk` is the index of the "SND " chunk that holds

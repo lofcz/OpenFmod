@@ -52,7 +52,11 @@ public:
     // their event and their level. Without limits, the default, all are heard.
     void SetVoiceLimits(const Audio::VoiceLimits& limits);
     Audio::VoiceCount CountVoices() const;
+    // Without a factory, a programmer instrument plays the sound that has its
+    // name as the key in the audio table of a loaded bank.
     void SetProgrammerSoundFactory(ProgrammerSoundFactory factory);
+    // For a factory that picks the key itself. Nothing when no bank has the key.
+    std::unique_ptr<Audio::IAudioSource> CreateTableSound(const std::string& key);
     void Render(float* stereo, std::size_t frames, RenderProfile* profile = nullptr);
     void StopAll(bool immediate = true);
 private:

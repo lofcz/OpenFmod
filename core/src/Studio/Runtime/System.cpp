@@ -2,7 +2,7 @@
 #include "OpenFmod/Studio/Runtime/State.hpp"
 #include <set>
 namespace OpenFmod::Studio {
-System::System(std::uint32_t sampleRate, std::uint32_t seed) : context(std::make_shared<RuntimeContext>(sampleRate, seed)) {}
+System::System(std::uint32_t sampleRate, std::uint32_t seed) : context(std::make_shared<RuntimeContext>(sampleRate, seed)) { SetProgrammerSoundFactory({}); }
 System::~System() { context->StopAll(true); }
 Bank::Guid System::LoadBank(std::string bytes) { return LoadBank(ReadProject(std::move(bytes))); }
 Bank::Guid System::LoadBank(Project project) {
@@ -87,7 +87,16 @@ void System::SetMixBlock(std::uint32_t frames) {
 }
 void System::SetVoiceLimits(const Audio::VoiceLimits& limits) { context->Buses.SetVoiceLimits(limits); }
 Audio::VoiceCount System::CountVoices() const { return context->Buses.CountVoices(); }
-void System::SetProgrammerSoundFactory(ProgrammerSoundFactory factory) { context->Programmer = std::move(factory); }
+void System::SetProgrammerSoundFactory(ProgrammerSoundFactory factory) {
+    context->Programmer = std::move(factory);
+    if (context->Programmer) return;
+    context->Programmer = [&sources = context->Sources](const std::string& name) {
+        auto result = sources.CreateFromTable(name);
+        if (!result) throw FormatError("Programmer instrument requires a sound provider: " + name);
+        return result;
+    };
+}
+std::unique_ptr<Audio::IAudioSource> System::CreateTableSound(const std::string& key) { return context->Sources.CreateFromTable(key); }
 void System::Render(float* stereo, std::size_t frames, RenderProfile* profile) { context->Render(stereo, frames, profile); }
 void System::StopAll(bool immediate) { context->StopAll(immediate); }
 }
