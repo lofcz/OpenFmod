@@ -1,9 +1,11 @@
 #include "OpenFmod/Studio/Parameter/Model.hpp"
+#include "OpenFmod/Studio/Project/Format.hpp"
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
 Parameter ReadParameter(std::string_view bytes, const Bank::Chunk& chunk, std::uint32_t version) {
-    if (version != 134 && version != 135 && (version < 139 || version > 143)) throw FormatError("Unsupported parameter format version");
+    const Format format{version};
+    if (!format.IsSupported()) throw FormatError("Unsupported parameter format version");
     if (chunk.Id != "LIST" || chunk.Form != "PARM" || chunk.Children.size() != 2) {
         throw FormatError("Invalid parameter container");
     }
@@ -17,11 +19,11 @@ Parameter ReadParameter(std::string_view bytes, const Bank::Chunk& chunk, std::u
     result.Maximum = reader.Float();
     result.Default = reader.Float();
     result.AuxiliaryValue = reader.Float();
-    if (version < 143) {
+    if (format.HasParameterSeekSpeeds()) {
         result.SeekSpeed = reader.Float();
         result.DescendingSeekSpeed = reader.Float();
     }
-    if (version > 135) {
+    if (format.HasParameterLabels()) {
         for (const auto element : reader.Elements()) {
             Binary::Reader label(element);
             result.Labels.emplace_back(label.Read(label.Compact()));

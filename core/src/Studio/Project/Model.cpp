@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Project/Model.hpp"
+#include "OpenFmod/Studio/Project/Format.hpp"
 #include "OpenFmod/Studio/Effect/Configuration.hpp"
 #include <cmath>
 #include <set>
@@ -50,9 +51,8 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
     const auto& project = result.Structure.Require("LIST", "PROJ");
     Binary::Reader version(result.Structure.Require("FMT ").Data(data));
     result.Version = static_cast<std::uint32_t>(version.Unsigned(4));
-    // 135 lays every record out as 134 does.
-    const bool legacy = result.Version == 134 || result.Version == 135;
-    if (!legacy && (result.Version < 139 || result.Version > 143)) throw FormatError("Unsupported project format version");
+    const Format format{result.Version};
+    if (!format.IsSupported()) throw FormatError("Unsupported project format version");
     Binary::Reader identity(project.Require("BNKI").Data(data));
     result.Id = Bank::ReadGuid(identity);
     result.Sources = Bank::ReadSources(data, result.Structure);
@@ -83,11 +83,11 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 if (!result.EncodedObjects.emplace(ResourceKey{typeid(value), id}, child.Data(data)).second) throw FormatError("Conflicting project object identity");
             };
             if (form == "IBSS" || form == "GBSS" || form == "MBSS" || form == "RBSS") {
-                auto value = ReadBus(data, child, legacy);
+                auto value = ReadBus(data, child, !format.HasPorts());
                 store(result.Buses, value.Id, std::move(value));
             } else if (form == "EVTS") {
                 auto value = readPropertyModel(data, child, "EVNT", "EVTB", [&](std::string_view body) {
-                    return ReadEvent(body, legacy);
+                    return ReadEvent(body, !format.HasEventDistances());
                 });
                 store(result.Events, value.Definition.Id, std::move(value));
             } else if (form == "MODS") {
@@ -101,9 +101,9 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 store(result.Instruments, value.Definition.Id, std::move(value));
             } else if (form == "BEFX") {
                 auto value = ReadEffect(data, child);
-                if (legacy && value.Type == 27) {
+                if (!format.HasEventDistances() && value.Type == 27) {
                     if (value.Parameters.size() != 22) throw FormatError("Invalid legacy panner");
-                    // 134 and 135 store attenuation on the panner itself. Supply
+                    // Older versions store attenuation on the panner itself. Supply
                     // the later range and override slots so updates keep it.
                     value.Parameters.emplace_back(std::string{});
                     value.Parameters.emplace_back(true);
@@ -114,7 +114,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 store(result.Sends, value.Id, std::move(value));
             } else if (form == "SCFX") {
                 Sidechain value;
-                if (legacy) {
+                if (!format.HasSidechainLevel()) {
                     if (child.Id != "SCEF") throw FormatError("Invalid legacy sidechain");
                     Binary::Reader reader(child.Data(data));
                     value.Id = Bank::ReadGuid(reader);
@@ -153,7 +153,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
             } else throw FormatError("Unsupported nonempty project collection: " + form);
         });
     }
-    if (legacy) {
+    if (!format.HasEventDistances()) {
         for (auto& [id, model] : result.Events) {
             auto& event = model.Definition;
             const auto master = result.Buses.find(event.MasterBus);
