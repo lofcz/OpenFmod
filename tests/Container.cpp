@@ -37,6 +37,7 @@ void CheckBankTools();
 void CheckBankDocument();
 void CheckLifecycle();
 void CheckLibrary();
+void CheckSoundEditor();
 namespace {
 bool failed = false;
 // Run every check, so that one failure does not hide the ones after it.
@@ -97,6 +98,7 @@ int main() {
     check("Library", CheckLibrary);
     check("BankTools", CheckBankTools);
     check("BankDocument", CheckBankDocument);
+    check("SoundEditor", CheckSoundEditor);
     check("Container", checkContainer);
     return failed;
 }

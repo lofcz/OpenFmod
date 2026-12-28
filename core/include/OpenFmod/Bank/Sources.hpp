@@ -16,6 +16,14 @@ struct Sources {
     std::map<Guid, Wave> Waves;
     const Sound::Sample& Require(const Guid& id) const;
 };
+// One embedded sound bank. `Chunk` is the index of the "SND " chunk that holds
+// it among the container's children: a bank can give each its own.
+struct SoundRange {
+    std::size_t Offset;
+    std::size_t Size;
+    std::size_t Chunk;
+};
+std::vector<SoundRange> ReadSoundRanges(std::string_view bytes, const Chunk& container);
 Sources ReadSources(std::string_view bytes, const Chunk& container);
 }
 #endif

@@ -1,0 +1,158 @@
+#include "OpenFmod/Bank/Container.hpp"
+#include "OpenFmod/Bank/Patcher.hpp"
+#include "OpenFmod/Bank/Sources.hpp"
+#include "OpenFmod/Binary/Reader.hpp"
+#include "OpenFmod/Sound/Writer.hpp"
+#include "Data/Writer.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+namespace {
+using namespace OpenFmod;
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+// The message of the FormatError that `run` must throw.
+template<class TRun>
+std::string rejection(TRun run, const char* message) {
+    try { run(); }
+    catch (const FormatError& error) { return error.what(); }
+    throw std::runtime_error(message);
+}
+
+Sound::SampleInput tone(const std::string& name, std::size_t frames, std::uint32_t channels = 1, float level = 0.5f) {
+    Sound::SampleInput result;
+    result.Name = name;
+    result.Channels = channels;
+    result.Samples.resize(frames * channels);
+    for (std::size_t i = 0; i < result.Samples.size(); ++i) {
+        result.Samples[i] = level * std::sin(static_cast<float>(i / channels) * 0.05f);
+    }
+    result.Peak = level;
+    return result;
+}
+
+using Waves = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
+// A bank whose sounds are in one "SND " chunk each, or together in one. It also
+// has an odd STBL, a HASH, and an unknown chunk after the sounds.
+std::string makeBank(const std::vector<std::string>& sounds, const Waves& waves, bool separate) {
+    std::string wavs;
+    TestData::Append(wavs, waves.size(), 4);
+    wavs = "WAVS" + TestData::Chunk("LCNT", wavs);
+    for (std::size_t i = 0; i < waves.size(); ++i) {
+        std::string body(16, '\0');
+        body[0] = static_cast<char>(i + 1);
+        TestData::Append(body, 12, 2);
+        TestData::Append(body, waves[i].first, 4);
+        TestData::Append(body, waves[i].second, 4);
+        TestData::Append(body, 0, 4);
+        wavs += TestData::Chunk("WAV ", body);
+    }
+    const auto build = [&](const std::string& table) {
+        std::string version;
+        TestData::Append(version, 140, 4);
+        return "FEV " + TestData::Chunk("FMT ", version) + TestData::Chunk("LIST", "PROJ"
+            + TestData::Chunk("BNKI", std::string(16, '\1')) + TestData::Chunk("SNDH", table)
+            + TestData::Chunk("STDT", "") + TestData::Chunk("STBL", "odd") + TestData::Chunk("HASH", "hash")
+            + TestData::Chunk("LIST", wavs));
+    };
+    std::string table;
+    if (!sounds.empty()) {
+        TestData::Append(table, sounds.size() * 2 + 1, 2);
+        TestData::Append(table, 8, 2);
+    }
+    auto offset = 8 + build(table + std::string(sounds.size() * 8, '\0')).size();
+    std::string chunks;
+    std::string payload;
+    offset += 8;
+    for (const auto& sound : sounds) {
+        const auto gap = (32 - (offset + payload.size()) % 32) % 32;
+        payload.append(gap, '\0');
+        TestData::Append(table, offset + payload.size(), 4);
+        TestData::Append(table, sound.size(), 4);
+        payload += sound;
+        if (separate) {
+            const auto chunk = TestData::Chunk("SND ", payload);
+            offset += chunk.size();
+            chunks += chunk;
+            payload.clear();
+        }
+    }
+    if (!separate && !sounds.empty()) chunks = TestData::Chunk("SND ", payload);
+    const auto body = build(table) + chunks + TestData::Chunk("XTRA", "extra");
+    std::string result = "RIFF";
+    TestData::Append(result, body.size(), 4);
+    return result + body;
+}
+
+Bank::Sources readSources(const std::string& bytes) { return Bank::ReadSources(bytes, Bank::ReadContainer(bytes)); }
+
+// Everything but the sounds and their table, with padding.
+std::string otherChunks(const std::string& bytes) {
+    std::string result;
+    const auto add = [&](const std::vector<Bank::Chunk>& chunks, const auto& self) -> void {
+        for (const auto& chunk : chunks) {
+            if (chunk.Id == "SND " || chunk.Id == "SNDH") continue;
+            result += chunk.Id + chunk.Form;
+            if (chunk.Form == "PROJ") self(chunk.Children, self);
+            else result += bytes.substr(chunk.Offset - 4, 4 + chunk.Size + (chunk.Size & 1));
+        }
+    };
+    add(Bank::ReadContainer(bytes).Children, add);
+    return result;
+}
+
+void checkSoundChunks() {
+    const std::vector<std::string> sounds{Sound::WriteFsb5Pcm16(std::vector{tone("a", 100), tone("b", 50)}),
+        Sound::WriteFsb5Pcm16(std::vector{tone("c", 70)}), Sound::WriteFsb5Float({tone("d", 30)})};
+    const auto larger = Sound::WriteFsb5Pcm16(std::vector{tone("e", 5000), tone("f", 7)});
+    const Waves waves{{0, 0}, {0, 1}, {1, 0}, {2, 0}};
+    for (const bool separate : {false, true}) {
+        const auto bank = makeBank(sounds, waves, separate);
+        const auto sources = readSources(bank);
+        require(sources.Banks.size() == 3 && sources.Banks[1].Samples[0].Name == "c"
+            && sources.Banks[2].Samples[0].Name == "d", "Sound banks of several SND chunks misread");
+        require(Bank::PatchSounds(bank, {}) == bank, "Empty sound patch changed the bank");
+        require(Bank::PatchBankSnd(bank, 1, sounds[1]) == bank, "Patching in the same sounds changed the bank");
+
+        const auto patched = Bank::PatchBankSnd(bank, 0, larger);
+        const auto container = Bank::ReadContainer(patched);
+        const auto ranges = Bank::ReadSoundRanges(patched, container);
+        require(ranges.size() == 3 && patched.substr(ranges[0].Offset, ranges[0].Size) == larger
+            && patched.substr(ranges[1].Offset, ranges[1].Size) == sounds[1]
+            && patched.substr(ranges[2].Offset, ranges[2].Size) == sounds[2], "Patched sound banks differ");
+        for (const auto& range : ranges) require(range.Offset % 32 == 0, "Patched sound bank is not aligned");
+        require((ranges[0].Chunk != ranges[1].Chunk) == separate, "Patching merged or split SND chunks");
+        require(otherChunks(patched) == otherChunks(bank), "Patching sounds changed another chunk");
+        require(Bank::PatchBankSnd(patched, 0, sounds[0]) == bank, "Undoing a sound patch did not restore the bank");
+        rejection([&] { Bank::PatchBankSnd(bank, 0, sounds[1]); }, "Patch without a used sample accepted");
+
+        Bank::SoundPatch patch;
+        patch.Added = {larger, sounds[1]};
+        const auto extended = Bank::PatchSounds(bank, patch);
+        const auto result = readSources(extended);
+        require(result.Banks.size() == 5 && result.Banks[3].Samples[0].Name == "e"
+            && result.Banks[4].Samples[0].Name == "c", "Added sound banks misread");
+        require(otherChunks(extended) == otherChunks(bank), "Adding sounds changed another chunk");
+    }
+    // The first sound bank of a bank without any.
+    Bank::SoundPatch patch;
+    patch.Added = {sounds[0]};
+    const auto silent = makeBank({}, {}, false);
+    const auto result = Bank::PatchSounds(silent, patch);
+    require(readSources(result).Banks.size() == 1 && otherChunks(result) == otherChunks(silent), "First sound bank not added");
+    // A range between two chunks belongs to neither.
+    auto broken = makeBank(sounds, waves, true);
+    const auto table = broken.find("SNDH") + 12;
+    broken[table + 8] = static_cast<char>(broken[table + 8] - 32);
+    rejection([&] { readSources(broken); }, "Sound bank outside its SND chunk accepted");
+}
+}
+void CheckSoundEditor() {
+    checkSoundChunks();
+}

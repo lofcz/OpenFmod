@@ -6,26 +6,36 @@ const Sound::Sample& Sources::Require(const Guid& id) const {
     const auto& wave = found->second;
     return Banks.at(wave.BankIndex).Samples.at(wave.SampleIndex);
 }
+std::vector<SoundRange> ReadSoundRanges(std::string_view bytes, const Chunk& container) {
+    std::vector<SoundRange> result;
+    Binary::Reader ranges(container.Require("LIST", "PROJ").Require("SNDH").Data(bytes));
+    if (!ranges.Remaining()) return result;
+    std::size_t previousEnd = 0;
+    for (const auto element : ranges.Elements(8)) {
+        Binary::Reader range(element);
+        const auto offset = static_cast<std::size_t>(range.Unsigned(4));
+        const auto size = static_cast<std::size_t>(range.Unsigned(4));
+        std::size_t chunk = 0;
+        for (; chunk < container.Children.size(); ++chunk) {
+            const auto& data = container.Children[chunk];
+            if (data.Id == "SND " && offset >= data.Offset && offset - data.Offset <= data.Size
+                && size <= data.Size - (offset - data.Offset)) break;
+        }
+        if (chunk == container.Children.size() || offset < previousEnd) {
+            throw FormatError("Invalid embedded sound bank range");
+        }
+        result.push_back({offset, size, chunk});
+        previousEnd = offset + size;
+    }
+    ranges.Finish();
+    return result;
+}
 Sources ReadSources(std::string_view bytes, const Chunk& container) {
     Sources result;
     const auto& project = container.Require("LIST", "PROJ");
-    Binary::Reader ranges(project.Require("SNDH").Data(bytes));
-    if (ranges.Remaining()) {
-        const auto& data = container.Require("SND ");
-        std::size_t previousEnd = data.Offset;
-        for (const auto element : ranges.Elements(8)) {
-            Binary::Reader range(element);
-            const auto offset = static_cast<std::size_t>(range.Unsigned(4));
-            const auto size = static_cast<std::size_t>(range.Unsigned(4));
-            if (offset < previousEnd || offset < data.Offset || offset - data.Offset > data.Size || size > data.Size - (offset - data.Offset)) {
-                throw FormatError("Invalid embedded sound bank range");
-            }
-            if (offset > bytes.size() || size > bytes.size() - offset) throw FormatError("Embedded sound bank outside source bytes");
-            result.Banks.push_back(Sound::ReadBank(bytes.substr(offset, size)));
-            previousEnd = offset + size;
-        }
+    for (const auto& range : ReadSoundRanges(bytes, container)) {
+        result.Banks.push_back(Sound::ReadBank(bytes.substr(range.Offset, range.Size)));
     }
-    ranges.Finish();
     const auto& collection = project.Require("LIST", "WAVS");
     collection.ValidateCount(bytes);
     for (const auto& chunk : collection.Children) {
