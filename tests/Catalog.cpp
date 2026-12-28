@@ -28,7 +28,41 @@ std::string catalog() {
     return bytes;
 }
 }
+namespace {
+// The layout that FMOD Studio gives its own string tables.
+void checkWriter() {
+    using OpenFmod::Bank::Guid;
+    const auto require = [](bool condition, const char* message) { if (!condition) throw std::runtime_error(message); };
+    // As numbers their first fields are 0x02000000, 0x01000000 and 3.
+    const Guid first{3, 0, 0, 0};
+    const Guid second{0, 0, 0, 1};
+    const Guid third{0, 0, 0, 2};
+    const auto bytes = OpenFmod::Bank::WriteCatalog({{third, "event:/sfx/b"}, {second, "event:/SFX"}, {first, "event:/SFX/a"}});
+    const auto entries = OpenFmod::Bank::ReadCatalog(bytes);
+    require(entries.size() == 3 && entries[0].Id == first && entries[1].Id == second && entries[2].Id == third, "Catalog identities are not in numeric order");
+    // Paths share their beginning whatever its case, and the first one names it.
+    require(entries[0].Path == "event:/SFX/a" && entries[1].Path == "event:/SFX" && entries[2].Path == "event:/SFX/b", "Catalog paths do not merge");
+    OpenFmod::Binary::Reader reader(bytes);
+    reader.Read(4);
+    const auto nodes = reader.Elements(8);
+    require(nodes.size() == 6, "Unexpected catalog node count");
+    std::vector<std::uint32_t> keys;
+    for (const auto node : nodes) keys.push_back(static_cast<std::uint32_t>(OpenFmod::Binary::Reader(node).Unsigned(4)));
+    // Root, the common part, its end, the slash, then both leaves.
+    const auto key = [](char letter, std::uint32_t offset) { return static_cast<std::uint32_t>(letter) << 24 | offset; };
+    require(keys == std::vector<std::uint32_t>{0xffffff, key('e', 0), 0xffffff, key('/', 11), key('a', 13), key('b', 15)}, "Catalog nodes are not laid out in visiting order");
+    for (const auto& wrong : std::vector<std::vector<OpenFmod::Bank::CatalogEntry>>{{{first, "a"}, {second, "A"}}, {{first, "a"}, {first, "b"}}}) {
+        bool rejected = false;
+        try { static_cast<void>(OpenFmod::Bank::WriteCatalog(wrong)); }
+        catch (const OpenFmod::FormatError&) { rejected = true; }
+        require(rejected, "Ambiguous catalog accepted");
+    }
+    const auto capital = OpenFmod::Bank::WriteCatalog({{first, "Bus"}});
+    require(static_cast<unsigned char>(capital[4 + 2 + 2 + 8 + 3]) == 'b', "Catalog key keeps its capital letter");
+}
+}
 void CheckCatalog() {
+    checkWriter();
     auto bytes = catalog();
     const auto entries = OpenFmod::Bank::ReadCatalog(bytes);
     if (entries.size() != 1 || entries[0].Path != "event:/synthetic/test" || entries[0].Id[15] != 0x12) {

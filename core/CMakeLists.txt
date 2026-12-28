@@ -8,6 +8,7 @@ add_library(OpenFmod STATIC
     src/Bank/Builder.cpp
     src/Bank/Document.cpp
     src/Bank/DocumentRecord.cpp
+    src/Bank/DocumentShape.cpp
     src/Sound/Bank.cpp
     src/Sound/Metadata.cpp
     src/Sound/Decode.cpp

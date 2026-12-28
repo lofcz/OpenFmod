@@ -1,13 +1,12 @@
 #include "OpenFmod/Bank/Catalog.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include "DocumentShape.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <optional>
-#include <queue>
-#include <unordered_map>
 #include <unordered_set>
 namespace OpenFmod::Bank {
 namespace {
@@ -132,222 +131,136 @@ void appendCompact(std::string& out, std::uint32_t value) {
     }
 }
 
-std::string makeRiffChunk(std::string_view id, std::string_view payload) {
-    if (payload.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw FormatError("RIFF chunk exceeds 4 GiB limit");
-    }
-    std::string out;
-    out.reserve(8 + payload.size() + 1);
-    out.append(id.data(), 4);
-    appendU(out, payload.size(), 4);
-    out.append(payload.data(), payload.size());
-    if (payload.size() & 1u) out.push_back('\0');
-    return out;
-}
+char lowered(char byte) { return byte >= 'A' && byte <= 'Z' ? static_cast<char>(byte + ('a' - 'A')) : byte; }
 
 struct TrieNode {
     std::string Edge;
     std::optional<std::uint32_t> EntryIndex;
-    std::vector<std::unique_ptr<TrieNode>> Children;
-
-    TrieNode() = default;
-    TrieNode(const TrieNode&) = delete;
-    TrieNode& operator=(const TrieNode&) = delete;
-    TrieNode(TrieNode&&) = default;
-    TrieNode& operator=(TrieNode&&) = default;
-
-    ~TrieNode() {
-        std::vector<std::unique_ptr<TrieNode>> stack;
-        stack.swap(Children);
-        while (!stack.empty()) {
-            std::unique_ptr<TrieNode> node = std::move(stack.back());
-            stack.pop_back();
-            if (!node) continue;
-            for (auto& child : node->Children) {
-                if (child) stack.push_back(std::move(child));
-            }
-            node->Children.clear();
-        }
-    }
+    std::vector<std::uint32_t> Children;
 };
 
-void insertTrie(TrieNode& root, std::string_view path, std::uint32_t entryIndex) {
-    TrieNode* node = &root;
-    std::string_view rem = path;
-    while (true) {
-        if (rem.empty()) {
-            if (node->EntryIndex) throw FormatError("Duplicate catalog path: " + std::string(path));
-            node->EntryIndex = entryIndex;
-            return;
-        }
-        TrieNode* match = nullptr;
-        for (auto& child : node->Children) {
-            if (!child->Edge.empty() && child->Edge[0] == rem[0]) {
-                match = child.get();
-                break;
-            }
-        }
-        if (!match) {
-            auto leaf = std::make_unique<TrieNode>();
-            leaf->Edge = std::string(rem);
-            leaf->EntryIndex = entryIndex;
-            node->Children.push_back(std::move(leaf));
-            return;
-        }
-        std::size_t lcp = 0;
-        const std::size_t maxLcp = std::min(rem.size(), match->Edge.size());
-        while (lcp < maxLcp && rem[lcp] == match->Edge[lcp]) ++lcp;
-        if (lcp == match->Edge.size()) {
-            node = match;
-            rem = rem.substr(lcp);
-            continue;
-        }
-        // Split `match` at `lcp`.
-        auto split = std::make_unique<TrieNode>();
-        split->Edge = match->Edge.substr(0, lcp);
-        std::unique_ptr<TrieNode> movedChild;
-        for (auto& slot : node->Children) {
-            if (slot.get() == match) {
-                movedChild = std::move(slot);
-                movedChild->Edge = movedChild->Edge.substr(lcp);
-                slot = std::move(split);
-                match = slot.get();
-                break;
-            }
-        }
-        match->Children.push_back(std::move(movedChild));
-        if (lcp == rem.size()) {
-            match->EntryIndex = entryIndex;
-        } else {
-            auto leaf = std::make_unique<TrieNode>();
-            leaf->Edge = std::string(rem.substr(lcp));
-            leaf->EntryIndex = entryIndex;
-            match->Children.push_back(std::move(leaf));
-        }
-        return;
-    }
-}
-
-void normalizeTrie(TrieNode& root) {
-    std::vector<TrieNode*> worklist;
-    worklist.push_back(&root);
-    while (!worklist.empty()) {
-        TrieNode* node = worklist.back();
-        worklist.pop_back();
-        if (node->EntryIndex && !node->Children.empty()) {
-            auto terminal = std::make_unique<TrieNode>();
-            terminal->EntryIndex = node->EntryIndex;
-            node->EntryIndex.reset();
-            node->Children.push_back(std::move(terminal));
-        }
-        std::sort(node->Children.begin(), node->Children.end(), [](const auto& a, const auto& b) {
-            const unsigned int ka = a->Edge.empty() ? 0u : static_cast<unsigned int>(static_cast<unsigned char>(a->Edge[0]));
-            const unsigned int kb = b->Edge.empty() ? 0u : static_cast<unsigned int>(static_cast<unsigned char>(b->Edge[0]));
-            return ka < kb;
+// Nodes refer to each other by index, so that deep paths cost no recursion.
+void insertTrie(std::vector<TrieNode>& nodes, std::string_view path, std::uint32_t entryIndex) {
+    std::uint32_t current = 0;
+    std::string_view rest = path;
+    while (!rest.empty()) {
+        auto& children = nodes[current].Children;
+        const auto match = std::find_if(children.begin(), children.end(), [&](std::uint32_t child) {
+            return lowered(nodes[child].Edge[0]) == lowered(rest[0]);
         });
-        for (auto& child : node->Children) {
-            worklist.push_back(child.get());
+        if (match == children.end()) {
+            const auto leaf = static_cast<std::uint32_t>(nodes.size());
+            children.push_back(leaf);
+            nodes.push_back({std::string(rest), entryIndex, {}});
+            return;
         }
+        const auto child = *match;
+        const auto& edge = nodes[child].Edge;
+        std::size_t common = 0;
+        while (common < std::min(rest.size(), edge.size()) && lowered(rest[common]) == lowered(edge[common])) ++common;
+        if (common < edge.size()) {
+            // The upper part takes the place of the node, which moves below it.
+            const auto lower = static_cast<std::uint32_t>(nodes.size());
+            auto tail = nodes[child];
+            tail.Edge.erase(0, common);
+            nodes[child].Edge.resize(common);
+            nodes[child].EntryIndex.reset();
+            nodes[child].Children.assign(1, lower);
+            nodes.push_back(std::move(tail));
+        }
+        current = child;
+        rest.remove_prefix(common);
     }
+    if (nodes[current].EntryIndex) throw FormatError("Duplicate catalog path: " + std::string(path));
+    nodes[current].EntryIndex = entryIndex;
+}
+
+// GUIDs in the order of their fields: three little endian numbers, then bytes.
+std::array<std::uint64_t, 2> guidOrder(const Guid& id) {
+    std::array<std::uint64_t, 2> result{};
+    for (const std::size_t byte : {3u, 2u, 1u, 0u, 5u, 4u, 7u, 6u}) result[0] = result[0] << 8 | id[byte];
+    for (std::size_t byte = 8; byte < 16; ++byte) result[1] = result[1] << 8 | id[byte];
+    return result;
 }
 }
 
-std::string WriteCatalog(const std::vector<CatalogEntry>& entries) {
-    if (entries.empty()) {
-        std::string out;
-        appendU(out, 1, 4); // encoding version
-        appendCompact(out, 1); // 0 nodes (fixed-size bit set, count=0)
-        appendCompact(out, 1); // 0 guids
-        appendCompact(out, 0); // 0 blob bytes
-        appendCompact(out, 0); // 0 leaves
-        appendCompact(out, 0); // 0 parents
-        return out;
-    }
-    if (entries.size() >= noIndex) throw FormatError("Catalog exceeds maximum entry count");
+bool SamePath(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lowered(x) == lowered(y); });
+}
 
-    TrieNode root;
+std::string WriteCatalog(const std::vector<CatalogEntry>& source) {
+    if (source.size() >= noIndex) throw FormatError("Catalog exceeds maximum entry count");
+    auto entries = source;
+    // The runtime searches the GUIDs in this order.
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return guidOrder(a.Id) < guidOrder(b.Id); });
+    std::vector<std::uint32_t> byPath(entries.size());
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& path = entries[i].Path;
+        if (i && entries[i].Id == entries[i - 1].Id) throw FormatError("Duplicate catalog identity of " + path);
         if (path.size() > maxPathLength) throw FormatError("Catalog path exceeds maximum length");
         if (path.find('\0') != std::string::npos) throw FormatError("Catalog path contains NUL byte");
-        insertTrie(root, path, static_cast<std::uint32_t>(i));
+        byPath[i] = static_cast<std::uint32_t>(i);
     }
-    normalizeTrie(root);
-
-    // Flatten trie in BFS order so each parent's children are contiguous and strictly after parent.
-    std::vector<const TrieNode*> ordered;
-    std::vector<std::uint32_t> parents;
-    std::vector<std::uint32_t> firstChild;
-    std::vector<std::uint32_t> childCount;
-
-    ordered.push_back(&root);
-    parents.push_back(noIndex);
-    firstChild.push_back(0);
-    childCount.push_back(0);
-
-    std::size_t cursor = 0;
-    while (cursor < ordered.size()) {
-        const TrieNode* cur = ordered[cursor];
-        if (!cur->Children.empty()) {
-            if (cur->Children.size() > 255) throw FormatError("Catalog node exceeds 255 direct children");
-            const std::size_t first = ordered.size();
-            if (first + cur->Children.size() >= noIndex) throw FormatError("Catalog exceeds maximum node count");
-            firstChild[cursor] = static_cast<std::uint32_t>(first);
-            childCount[cursor] = static_cast<std::uint32_t>(cur->Children.size());
-            for (const auto& child : cur->Children) {
-                ordered.push_back(child.get());
-                parents.push_back(static_cast<std::uint32_t>(cursor));
-                firstChild.push_back(0);
-                childCount.push_back(0);
-            }
-        }
-        ++cursor;
+    std::sort(byPath.begin(), byPath.end(), [&](auto a, auto b) { return entries[a].Path < entries[b].Path; });
+    std::vector<TrieNode> trie(1);
+    for (const auto entry : byPath) insertTrie(trie, entries[entry].Path, entry);
+    // A path that ends where others go on gets a child of its own without a label.
+    for (std::size_t i = 0; i < trie.size(); ++i) {
+        if (!trie[i].EntryIndex || trie[i].Children.empty()) continue;
+        const auto terminal = static_cast<std::uint32_t>(trie.size());
+        const auto entry = trie[i].EntryIndex;
+        trie[i].EntryIndex.reset();
+        trie[i].Children.push_back(terminal);
+        trie.push_back({{}, entry, {}});
     }
+    for (auto& node : trie) std::sort(node.Children.begin(), node.Children.end(), [&](auto a, auto b) { return trie[a].Edge < trie[b].Edge; });
 
+    // Visit depth first. The children of a node get their numbers together when
+    // it is visited, and labels enter the pool in the order of the visits.
     std::string blob;
-    std::unordered_map<std::string, std::uint32_t> blobOffsets;
-    std::vector<Node> nodes(ordered.size());
+    std::vector<Node> nodes;
+    std::vector<std::uint32_t> parents;
     std::vector<std::uint32_t> leaves(entries.size(), noIndex);
-
-    for (std::size_t i = 0; i < ordered.size(); ++i) {
-        const TrieNode* cur = ordered[i];
-        if (cur->Edge.empty()) {
-            nodes[i].Key = noIndex;
-        } else {
-            std::uint32_t offset = 0;
-            const auto found = blobOffsets.find(cur->Edge);
-            if (found != blobOffsets.end()) {
-                offset = found->second;
-            } else {
+    if (!entries.empty()) {
+        nodes.push_back({});
+        parents.push_back(noIndex);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> stack{{0u, 0u}}; // Trie node and its number.
+        while (!stack.empty()) {
+            const auto [current, number] = stack.back();
+            stack.pop_back();
+            const auto& node = trie[current];
+            if (node.Edge.empty()) nodes[number].Key = noIndex;
+            else {
                 if (blob.size() >= noIndex) throw FormatError("Catalog string blob exceeds 24-bit offset limit");
-                offset = static_cast<std::uint32_t>(blob.size());
-                blobOffsets.emplace(cur->Edge, offset);
-                blob.append(cur->Edge);
+                nodes[number].Key = static_cast<std::uint32_t>(static_cast<unsigned char>(lowered(node.Edge[0]))) << 24 | static_cast<std::uint32_t>(blob.size());
+                blob.append(node.Edge);
                 blob.push_back('\0');
             }
-            const auto prefix = static_cast<std::uint32_t>(static_cast<unsigned char>(cur->Edge[0]));
-            nodes[i].Key = (prefix << 24) | offset;
-        }
-
-        if (childCount[i] > 0) {
-            nodes[i].Link = (childCount[i] << 24) | firstChild[i];
-        } else {
-            if (!cur->EntryIndex) throw FormatError("Internal error: catalog leaf missing entry index");
-            nodes[i].Link = *cur->EntryIndex;
-            leaves[*cur->EntryIndex] = static_cast<std::uint32_t>(i);
+            if (node.Children.empty()) {
+                nodes[number].Link = *node.EntryIndex;
+                leaves[*node.EntryIndex] = number;
+                continue;
+            }
+            const auto first = nodes.size();
+            if (node.Children.size() > 255) throw FormatError("Catalog node exceeds 255 direct children");
+            if (first + node.Children.size() >= noIndex) throw FormatError("Catalog exceeds maximum node count");
+            nodes[number].Link = static_cast<std::uint32_t>(node.Children.size()) << 24 | static_cast<std::uint32_t>(first);
+            nodes.resize(first + node.Children.size());
+            parents.resize(nodes.size(), number);
+            for (std::size_t child = node.Children.size(); child-- > 0;) stack.emplace_back(node.Children[child], static_cast<std::uint32_t>(first + child));
         }
     }
 
     std::string out;
     appendU(out, 1, 4); // encoding version 1
     appendCompact(out, (static_cast<std::uint32_t>(nodes.size()) << 1) | 1u);
-    appendU(out, 8, 2);
+    if (!nodes.empty()) appendU(out, 8, 2);
     for (const auto& node : nodes) {
         appendU(out, node.Key, 4);
         appendU(out, node.Link, 4);
     }
     appendCompact(out, (static_cast<std::uint32_t>(entries.size()) << 1) | 1u);
-    appendU(out, 16, 2);
+    if (!entries.empty()) appendU(out, 16, 2);
     for (const auto& entry : entries) {
         out.append(reinterpret_cast<const char*>(entry.Id.data()), entry.Id.size());
     }
@@ -361,10 +274,6 @@ std::string WriteCatalog(const std::vector<CatalogEntry>& entries) {
 }
 
 std::string WriteStringsBank(const std::vector<CatalogEntry>& entries, const Guid& bankId, std::uint32_t version) {
-    const bool validVersion = version == 134 || version == 135 || (version >= 139 && version <= 143);
-    if (!validVersion) {
-        throw FormatError("Unsupported strings bank format version: " + std::to_string(version));
-    }
     const std::string stdtPayload = WriteCatalog(entries);
 
     Guid effectiveId = bankId;
@@ -382,30 +291,6 @@ std::string WriteStringsBank(const std::vector<CatalogEntry>& entries, const Gui
         }
     }
 
-    std::string fmtPayload;
-    appendU(fmtPayload, version, 4);
-    appendU(fmtPayload, version, 4);
-    const std::string fmtChunk = makeRiffChunk("FMT ", fmtPayload);
-
-    std::string bnkiPayload(reinterpret_cast<const char*>(effectiveId.data()), effectiveId.size());
-    bnkiPayload.append(16, '\0');
-    const std::string bnkiChunk = makeRiffChunk("BNKI", bnkiPayload);
-
-    const std::string wavsChunk = makeRiffChunk("LIST", "WAVS");
-    const std::string sndhChunk = makeRiffChunk("SNDH", "");
-    const std::string stdtChunk = makeRiffChunk("STDT", stdtPayload);
-
-    const std::string projChunk = makeRiffChunk("LIST", "PROJ" + bnkiChunk + wavsChunk + sndhChunk + stdtChunk);
-    const std::string body = "FEV " + fmtChunk + projChunk;
-    if (body.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw FormatError("Strings bank exceeds 4 GiB RIFF limit");
-    }
-
-    std::string bank;
-    bank.reserve(8 + body.size());
-    bank.append("RIFF", 4);
-    appendU(bank, body.size(), 4);
-    bank.append(body);
-    return bank;
+    return Detail::EmptyBank(version, effectiveId, stdtPayload, {});
 }
 }

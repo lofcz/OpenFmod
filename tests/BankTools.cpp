@@ -686,7 +686,7 @@ void checkStringsBankPacker() {
     if (!dupRejected) throw std::runtime_error("Duplicate catalog path accepted");
 
     // Invalid WriteStringsBank format versions must be rejected; boundary valid versions accepted.
-    for (const std::uint32_t badVersion : {0u, 133u, 136u, 138u, 144u, 999u}) {
+    for (const std::uint32_t badVersion : {0u, 133u, 144u, 999u}) {
         bool versionRejected = false;
         try {
             static_cast<void>(OpenFmod::Bank::WriteStringsBank({entries[0]}, sampleId, badVersion));
@@ -697,7 +697,7 @@ void checkStringsBankPacker() {
             throw std::runtime_error("WriteStringsBank accepted unsupported version " + std::to_string(badVersion));
         }
     }
-    for (const std::uint32_t goodVersion : {134u, 135u, 139u, 143u}) {
+    for (const std::uint32_t goodVersion : {134u, 135u, 136u, 139u, 143u}) {
         const auto verBank = OpenFmod::Bank::WriteStringsBank({entries[0]}, sampleId, goodVersion);
         const auto verProj = OpenFmod::Studio::ReadProject(verBank);
         if (verProj.Version != goodVersion || verProj.Catalog.size() != 1

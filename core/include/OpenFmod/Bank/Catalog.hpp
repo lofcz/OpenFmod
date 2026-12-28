@@ -11,7 +11,11 @@ struct CatalogEntry {
 };
 std::vector<CatalogEntry> ReadCatalog(std::string_view bytes);
 
-// Encode a list of (Guid, Path) catalog entries into an FMOD Studio `STDT` Radix Trie payload.
+// Whether two paths name the same object: FMOD ignores the case of ASCII letters.
+bool SamePath(std::string_view a, std::string_view b);
+
+// Encode a list of (Guid, Path) catalog entries into an FMOD Studio `STDT` Radix Trie payload, laid out as
+// FMOD Studio does. Paths share prefixes whatever their case, so a prefix keeps the case of its first path.
 std::string WriteCatalog(const std::vector<CatalogEntry>& entries);
 
 // Build a complete RIFF/FEV `.strings.bank` containing the encoded `STDT` Radix Trie catalog.
