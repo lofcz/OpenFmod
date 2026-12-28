@@ -4,6 +4,7 @@
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Binary/Md5.hpp"
 #include "OpenFmod/Sound/Decode.hpp"
+#include "OpenFmod/Sound/Editor.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "Data/Writer.hpp"
 #include <algorithm>
@@ -222,9 +223,77 @@ void checkEncoders() {
     require(difference(Sound::DecodeSample(Sound::ReadBank(bytes), 0), loud.Samples) < 0.05, "Loud FADPCM audio differs");
     rejection([&] { Sound::WriteFsb5(Sound::CodecId::Mpeg, samples); }, "Codec without an encoder accepted");
 }
+
+void checkBankEditor() {
+    auto first = tone("first", 3000);
+    first.Repeat = Sound::Loop{100, 2999};
+    first.Cues = {{10, "start"}, {3000, "end"}};
+    auto bytes = Sound::WriteFsb5Vorbis({first, tone("second", 2000, 2), tone("third", 500)});
+    // FMOD may leave anything after a cue's name.
+    bytes[bytes.find("start") + 7] = 'x';
+    const auto original = Sound::ReadBank(bytes);
+
+    Sound::BankEditor editor(bytes);
+    require(!editor.IsChanged() && editor.Write() == bytes, "Unchanged sound bank written differently");
+    editor.SetName(1, "renamed");
+    const auto renamed = editor.Write();
+    auto bank = Sound::ReadBank(renamed);
+    require(bank.Samples[1].Name == "renamed" && bank.Samples[0].Name == "first", "Sample not renamed");
+    for (std::size_t i = 0; i < 3; ++i) {
+        require(bank.Samples[i].Data == original.Samples[i].Data, "Renaming a sample changed encoded audio");
+    }
+    editor.SetName(1, "second");
+    auto same = editor.Write();
+    same.replace(44, 16, bytes, 44, 16); // The hash covers the 'x' now.
+    require(same == bytes, "Metadata of unchanged samples was not kept exactly");
+    const auto plain = Sound::WriteFsb5Pcm16(std::vector{first, tone("second", 20, 6)});
+    Sound::BankEditor rewritten(plain);
+    rewritten.SetName(0, "first");
+    require(rewritten.IsChanged() && rewritten.Write() == plain, "Rewritten sound bank differs");
+
+    // Audio of another length, rate and channel count.
+    const auto shorter = tone("ignored", 1500, 2, 0.25f);
+    editor.Replace(0, {32000, 2, shorter.Samples});
+    const auto message = rejection([&] { editor.Write(); }, "Loop past the end of the new audio accepted");
+    require(message.find("first") != std::string::npos && message.find("1500") != std::string::npos, "Unclear loop error");
+    editor.SetLoop(0, Sound::Loop{5, 1499});
+    rejection([&] { editor.Write(); }, "Cue past the end of the new audio accepted");
+    editor.SetCues(0, {{10, ""}, {20, ""}});
+    require(Sound::ReadBank(editor.Write()).Samples[0].Cues.at(1).Frame == 20, "Unnamed cues lost");
+    editor.SetCues(0, {{10, "start"}});
+    editor.SetPeak(2, std::nullopt);
+    const auto replaced = editor.Write();
+    bank = Sound::ReadBank(replaced);
+    const auto& sample = bank.Samples[0];
+    require(sample.Name == "first" && sample.Frames == 1500 && sample.Rate == 32000 && sample.Channels == 2
+        && sample.Repeat->Begin == 5 && sample.Cues.size() == 1 && std::abs(sample.Peak - 0.25f) < 0.001f, "Replaced sample metadata differs");
+    require(difference(Sound::DecodeSample(bank, 0), shorter.Samples) < 0.02, "Replaced audio differs");
+    require(bank.Samples[1].Data == original.Samples[1].Data && bank.Samples[2].Data == original.Samples[2].Data,
+        "Replacing a sample encoded another one");
+    require(!Sound::BankEditor(replaced).GetPeak(2), "Removed peak still there");
+
+    editor.Remove(1);
+    require(editor.Add(tone("fourth", 800)) == 2, "Wrong index of an added sample");
+    const auto map = editor.MapSamples();
+    require(map.size() == 3 && map[0] == 0u && !map[1] && map[2] == 1u && !editor.GetOrigin(2), "Wrong sample map");
+    const auto changed = editor.Write();
+    bank = Sound::ReadBank(changed);
+    require(bank.Samples.size() == 3 && bank.Samples[1].Data == original.Samples[2].Data && bank.Samples[2].Name == "fourth",
+        "Samples removed or added wrongly");
+
+    Sound::BankEditor converted(bytes);
+    converted.Convert(Sound::CodecId::Fadpcm);
+    const auto output = converted.Write();
+    bank = Sound::ReadBank(output);
+    require(bank.Codec == static_cast<std::uint32_t>(Sound::CodecId::Fadpcm) && bank.Samples[0].Repeat
+        && bank.Samples[0].Cues.size() == 2 && !bank.Samples[0].VorbisSetup, "Converted metadata differs");
+    require(difference(Sound::DecodeSample(bank, 1), Sound::DecodeSample(original, 1)) < 0.005, "Converted audio differs");
+    rejection([] { Sound::BankEditor(Sound::CodecId::Vorbis).Write(); }, "Empty sound bank accepted");
+}
 }
 void CheckSoundEditor() {
     checkSoundChunks();
     checkLayout();
     checkEncoders();
+    checkBankEditor();
 }

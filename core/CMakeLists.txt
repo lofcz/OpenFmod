@@ -19,6 +19,7 @@ add_library(OpenFmod STATIC
     src/Sound/Metadata.cpp
     src/Sound/Decode.cpp
     src/Sound/Writer.cpp
+    src/Sound/Editor.cpp
     src/Sound/Vorbis/Setup.cpp
     src/Sound/Vorbis/KnownSetups.cpp
     src/Sound/Vorbis/LowRate.cpp
