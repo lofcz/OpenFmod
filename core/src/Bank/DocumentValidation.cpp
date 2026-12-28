@@ -39,6 +39,10 @@ public:
                 schedule(transition.Sequence->Triggered, from);
                 schedule(transition.Sequence->TimeLocked, from);
                 need(project.Mappings, transition.Sequence->FadeMapping, from);
+                for (const auto* fades : {&transition.Sequence->SourceFades, &transition.Sequence->DestinationFades}) for (const auto& fade : *fades) {
+                    need(project.Buses, fade.Target, from);
+                    need(project.Curves, fade.Curve, from);
+                }
             }
         }
         for (const auto& [id, layout] : project.ParameterLayouts) {

@@ -75,6 +75,40 @@ void Condition::Collect(std::vector<Bank::Guid>& parameters) const {
     for (const auto& instruction : instructions) if ((instruction.Word & 255) == 0x11
         && std::find(parameters.begin(), parameters.end(), instruction.Parameter) == parameters.end()) parameters.push_back(instruction.Parameter);
 }
+std::optional<Condition::Terms> Condition::GetTerms() const {
+    Terms result;
+    std::optional<std::uint32_t> join;
+    for (std::size_t position = 0; position < instructions.size();) {
+        const auto next = [&]() -> const Instruction* { return position < instructions.size() ? &instructions[position++] : nullptr; };
+        const bool first = result.Entries.empty();
+        if (!first) {
+            const auto word = next()->Word;
+            if ((word != 0x1002 && word != 0x1102) || (join && *join != word)) return std::nullopt;
+            join = word;
+        }
+        const auto* subject = next();
+        Term term;
+        if (subject && (subject->Word == 3 || subject->Word == 0x103)) term.Inverted = subject->Word == 0x103;
+        else if (subject && subject->Word == 0x11) {
+            const auto* range = next();
+            if (!range || (range->Word & 255) != 0x20) return std::nullopt;
+            const auto operation = range->Word >> 8;
+            if (operation < 0x50 || operation > 0x53) return std::nullopt;
+            term.Parameter = subject->Parameter;
+            term.Minimum = range->First;
+            term.Maximum = range->Second;
+            term.IncludesMaximum = operation < 0x52;
+            term.Inverted = operation & 1;
+        } else return std::nullopt;
+        if (!first) {
+            const auto* end = next();
+            if (!end || end->Word != 0x30) return std::nullopt;
+        }
+        result.Entries.push_back(term);
+    }
+    result.MatchesAny = join && *join == 0x1102;
+    return result;
+}
 Condition::Value Condition::evaluate(std::size_t& position, const std::function<float(const Bank::Guid&)>& parameter, bool stopping) const {
     Value current;
     while (position < instructions.size()) {

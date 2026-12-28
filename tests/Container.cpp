@@ -36,6 +36,7 @@ void CheckScatter();
 void CheckBankTools();
 void CheckBankDocument();
 void CheckBankMixer();
+void CheckBankSchedule();
 void CheckLifecycle();
 void CheckLibrary();
 void CheckSoundEditor();
@@ -100,6 +101,7 @@ int main() {
     check("Library", CheckLibrary);
     check("BankTools", CheckBankTools);
     check("BankDocument", CheckBankDocument);
+    check("BankSchedule", CheckBankSchedule);
     check("SoundEditor", CheckSoundEditor);
     check("VoiceLimits", CheckVoiceLimits);
     check("BankMixer", CheckBankMixer);

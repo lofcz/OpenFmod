@@ -137,23 +137,30 @@ openfmod-bank edit-bank Sounds.bank operations.json Sounds.new.bank \
 ]
 ```
 
-Objects are named by path, by GUID in braces, or as `$name` after an earlier operation with `"as": "name"`; `$name.track`, `$name.master` and `$name.instrument` are parts of an event. Times are ticks (48000 a second) or seconds with the suffix `_seconds`. A wave is a GUID, `{"bank": 0, "sample": 3}` or `{"sample": "name"}`. Unknown members are errors.
+Objects are named by path, by GUID in braces, or as `$name` after an earlier operation with `"as": "name"`; `$name.track`, `$name.master` and `$name.instrument` are parts of an event. Times are ticks (48000 a second) or seconds with the suffix `_seconds`. A wave is a GUID, `{"bank": 0, "sample": 3}` or `{"sample": "name"}`. Unknown members are errors. Either all operations apply or none.
+
+A bank keeps hashes of the keys of its audio table, not the keys. `export-project` writes the hash of each entry, and the key where it is the name of the sample. Programmer instruments look their sound up in it: FMOD through `Studio::System::getSoundInfo`, OpenFmod by the name of the instrument unless the host gives a factory, which can call `System::CreateTableSound` with a key of its own.
 
 | Operations | Members besides the object |
 |---|---|
 | `add-wave`, `set-wave`, `remove-wave` | `bank`, `sample`, `mode` (compressed, decoded, streaming) |
-| `add-event` | `path`, `output`, `looped`, `instrument` (as in `add-instrument`), and those of `set-event` |
+| `add-event` | `path`, `output`, `looped`, `nested_only`, `spatializer` (as in `add-spatializer`, makes it a 3D event), `instrument` (as in `add-instrument`), and those of `set-event` |
 | `clone-event`, `remove-event`, `clear-timeline` | `path` for a clone |
 | `set-event` | `output`, `max_instances`, `stealing`, `priority`, `cooldown_seconds`, `doppler_percent`, `min_distance`, `max_distance` |
+| `add-spatializer`, `set-spatializer`, `remove-spatializer` | `attenuation` (linear_squared, linear, inverse, inverse_tapered), `min_distance`, `max_distance` |
+| `set-audio-key`, `remove-audio-key` | `key` (or `hash`, as exported), `bank`, `sample` |
 | `set-path`, `remove-path` | `target`, `path` |
-| `add-instrument` | `wave` or `waves` (with `weight`), `start`, `length`, `async`, `parameter` (its sheet), `track`, `new_track`, and those of `set-instrument` and `set-playlist` |
-| `set-instrument` | `volume_db`, `pitch_semitones`, `loop_count`, `probability`, `min_delay_ms`, `max_delay_ms`, `max_instances`, `stealing`, `source_offset`, `start_offset_percent`, `condition` (`parameter`, `min`, `max`, `exclude_max`, `inverted`), `match_any` |
+| `add-instrument` | `wave` or `waves` (with `weight`), or `nested_event`, `command` or `programmer` (its name; these three are always asynchronous), `transition` (on its timeline), `start`, `length`, `async`, `parameter` (its sheet), `track`, `new_track`, and those of `set-instrument` and `set-playlist` |
+| `set-instrument` | `volume_db`, `pitch_semitones`, `loop_count`, `probability`, `min_delay_ms`, `max_delay_ms`, `max_instances`, `stealing`, `source_offset`, `start_offset_percent`, `condition` (a list of `parameter`, `min`, `max`, `exclude_max`, `inverted`, or `stopping`: whether the event was told to stop), `match_any` |
+| `set-nested-event`, `set-command` | `nested_event` (a path, or `event`, `parameters` with `parameter` and `value`, `snapshot_intensity`; where the parent event has the same parameter, that one drives the nested event); `command` (`kind`: stop_events, cut_events, set_parameter, add_to_parameter, start_event; `target`, `value`) |
 | `set-instrument-wave` | `wave`; with `event` the region takes the length of the sound, with `ripple` later content follows |
 | `move-instrument`, `resize-instrument`, `remove-instrument` | `start`; `length` (default: that of the sound), `ripple` |
 | `add-playlist-entry`, `remove-playlist-entry`, `set-playlist-entry`, `set-playlist` | `wave`, `weight`, `index`; `play_mode` (0 in order, 1 random, 2 shuffled), `selection_mode` |
 | `add-marker`, `set-marker`, `remove-marker` | `name`, `position`, `length` |
 | `add-loop-region`, `loop-instrument`, `set-loop-region`, `remove-loop-region` | `start`, `length`, `region` |
-| `set-transition`, `remove-transition` | `start`, `end`, `destination`, `probability`, `condition` |
+| `add-transition`, `set-transition`, `remove-transition` | `start`, `end` (without it: a transition marker), `destination` (a marker; one with a `length` is a destination region), `probability`, `condition`, `match_any`, `quantization` (none, bars, eighth_notes), `quantization_interval`, `relative`, `inverted`, `magnet` (from anywhere outside the destination region; for a new one), `order` (of several at one position the first wins) |
+| `set-transition-timeline`, `remove-transition-timeline` | `transition` (or a loop region), `length`, `source_length`, `destination_length`, `source_fades`, `destination_fades` (`track`, `points` from 0 to 1 over the transition timeline). Instruments go onto it by `add-instrument` with `transition` |
+| `add-sustain-point`, `set-sustain-point`, `remove-sustain-point` | `position`, `new_position`, `condition`, `match_any` |
 | `add-tempo-marker`, `set-tempo-marker`, `remove-tempo-marker` | `position`, `bpm`, `numerator`, `denominator` |
 | `set-bus` | `volume_db`, `pitch_semitones`, `max_instances`, `stealing`, `parent` (the paths of the bus and of those below it follow) |
 | `add-parameter`, `attach-parameter`, `set-parameter`, `remove-parameter` | `name`, `min`, `max`, `default`, `seek_speed`, `descending_seek_speed` (up to FEV 142), `labels` (from FEV 139) |
@@ -249,7 +256,8 @@ Edits:
 | `OpenFmod/Bank/Patcher.hpp` | `Bank::PatchSounds`, `Bank::PatchBankSnd` | Replace and add FSB5 sub-banks in existing `.bank` files, with one or several `SND ` chunks |
 | `OpenFmod/Bank/Builder.hpp` | `Bank::WriteSimpleBank` | Build standalone playable FEV v134–v143 `.bank` files from scratch, in the shape that FMOD itself loads |
 | `OpenFmod/Bank/Document.hpp` | `Bank::Document` | A bank as an editable chunk tree that keeps every byte it is not asked to change |
-| `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, effects, buses, VCAs, snapshots, modulators, parameters, automation, waves and paths, checked on saving |
+| `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, transitions, audio tables, effects, buses, VCAs, snapshots, modulators, parameters, automation, waves and paths, checked on saving |
 | `OpenFmod/Bank/Effects.hpp` | `Bank::GetEffects`, `Bank::FindEffect` | Names, ranges and defaults of the parameters of FMOD's built-in effects |
+| `OpenFmod/Bank/AudioTable.hpp` | `Bank::HashAudioKey`, `Bank::ReadAudioTable`, `Bank::WriteAudioTable` | The table that leads from the keys of programmer sounds to samples |
 | `OpenFmod/Bank/DocumentJson.hpp` | `Bank::ExportProject`, `Bank::ApplyOperations` | The same as JSON |
 | `OpenFmod/Bank/Inspector.hpp` | `Bank::FormatGuid`, `Bank::ParseGuid`, `Bank::InspectBank` | Mixed-endian FMOD GUID conversion & structured JSON inspection |

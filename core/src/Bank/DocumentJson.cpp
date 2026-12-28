@@ -1,9 +1,12 @@
 #include "OpenFmod/Bank/DocumentJson.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
+#include "DocumentRecord.hpp"
+#include "OpenFmod/Studio/Effect/Configuration.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
 #include "DocumentJsonMix.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
@@ -182,6 +185,10 @@ private:
     std::ostringstream stream;
     bool fresh = true;
 };
+// In the order of their numbers in a bank.
+constexpr std::array<std::string_view, 5> commandNames{"stop_events", "cut_events", "set_parameter", "add_to_parameter", "start_event"};
+constexpr std::array<std::string_view, 5> attenuationNames{"linear_squared", "linear", "inverse", "inverse_tapered", "custom"};
+constexpr std::array<std::string_view, 3> quantizationNames{"none", "bars", "eighth_notes"};
 class Exporter {
 public:
     Exporter(const Studio::Project& project, std::vector<CatalogEntry> catalog) : project(project), catalog(std::move(catalog)) {
@@ -215,6 +222,26 @@ public:
         out.Close(']');
         Detail::MixExport<Output>(out, project).WriteLists([&](const Guid& id) { identify(id); }, [&](std::string_view name, const Guid& id) { reference(name, id); },
             [&](const auto& properties, std::string_view form, std::uint32_t type) { writeCurves(properties, form, type); });
+        if (const auto& table = project.Sources.Table; !table.Entries.empty()) {
+            out.Name("audio_table"); out.Open('{');
+            out.Field("bank", table.SoundBank);
+            out.Name("entries"); out.Open('[');
+            for (const auto& entry : table.Entries) {
+                std::ostringstream hash;
+                hash << std::hex << std::setfill('0') << std::setw(16) << entry.Key;
+                out.Open('{');
+                out.Field("hash", hash.str());
+                out.Field("sample", entry.Sample);
+                const auto& samples = project.Sources.Banks.at(table.SoundBank).Samples;
+                const auto& name = samples[entry.Sample].Name;
+                out.Field("name", name);
+                // The key itself is not in the bank, but often it is the name.
+                if (HashAudioKey(name) == entry.Key) out.Field("key", name);
+                out.Close('}');
+            }
+            out.Close(']');
+            out.Close('}');
+        }
         out.Name("paths"); out.Open('[');
         for (const auto& entry : catalog) {
             out.Open('{');
@@ -285,6 +312,91 @@ private:
         }
         out.Close(']');
     }
+    void writeCondition(const Studio::Condition& condition) {
+        const auto terms = condition.GetTerms();
+        if (!terms) return out.Field("condition", "of another kind");
+        if (terms->Entries.empty()) return;
+        out.Name("condition"); out.Open('[');
+        for (const auto& term : terms->Entries) {
+            out.Open('{');
+            if (term.Parameter) {
+                reference("parameter", *term.Parameter);
+                out.Field("min", term.Minimum);
+                out.Field("max", term.Maximum);
+                out.Field("exclude_max", !term.IncludesMaximum);
+                out.Field("inverted", term.Inverted);
+            } else out.Field("stopping", !term.Inverted);
+            out.Close('}');
+        }
+        out.Close(']');
+        out.Field("match_any", terms->MatchesAny);
+    }
+    void writeFades(const char* name, const std::vector<Studio::CurveBinding>& fades) {
+        out.Name(name); out.Open('[');
+        for (const auto& fade : fades) {
+            out.Open('{');
+            out.Field("track", fade.Target);
+            out.Name("points"); out.Open('[');
+            if (const auto curve = project.Curves.find(fade.Curve); curve != project.Curves.end()) for (const auto& point : curve->second.GetPoints()) {
+                out.Open('{');
+                out.Field("position", point.Coordinate);
+                out.Field("value", point.Value);
+                out.Field("tension", point.Tension);
+                out.Field("interpolation", static_cast<std::uint32_t>(point.Type));
+                out.Close('}');
+            }
+            out.Close(']');
+            out.Close('}');
+        }
+        out.Close(']');
+    }
+    void writeSequence(const Studio::TransitionSequence& sequence) {
+        out.Name("timeline"); out.Open('{');
+        out.Field("length", sequence.Duration);
+        out.Field("source_length", sequence.SourceOffset);
+        out.Field("destination_length", sequence.DestinationOffset);
+        writeFades("source_fades", sequence.SourceFades);
+        writeFades("destination_fades", sequence.DestinationFades);
+        writeSchedule(sequence.Triggered, sequence.TimeLocked);
+        out.Close('}');
+    }
+    void writeSchedule(const std::vector<Studio::ScheduledInstrument>& triggered, const std::vector<Studio::ScheduledInstrument>& timeLocked) {
+        out.Name("instruments"); out.Open('[');
+        for (const auto* list : {&triggered, &timeLocked}) for (const auto& entry : *list) {
+            out.Open('{');
+            out.Field("start", entry.Start);
+            out.Field("length", entry.Duration);
+            out.Field("async", list == &triggered);
+            writeInstrument(entry.Instrument);
+            out.Close('}');
+        }
+        out.Close(']');
+    }
+    void writeSpatializer(const Studio::Event& event) {
+        auto buses = event.Groups;
+        buses.push_back(event.MasterBus);
+        for (const auto& id : buses) if (const auto bus = project.Buses.find(id); bus != project.Buses.end()) {
+            for (const auto* chain : {&bus->second.PreEffects, &bus->second.PostEffects}) for (const auto& item : *chain) {
+                const auto effect = project.Effects.find(item.Id);
+                if (effect == project.Effects.end() || effect->second.Type != 27) continue;
+                const auto panner = Studio::PannerConfiguration(effect->second.Parameters);
+                if (panner.SpatialBlend == 0) continue;
+                const auto kind = static_cast<std::size_t>(panner.Attenuation);
+                const auto* follows = std::get_if<bool>(&effect->second.Parameters[23]);
+                const bool own = !follows || *follows;
+                out.Name("spatializer"); out.Open('{');
+                out.Field("id", item.Id);
+                if (kind < attenuationNames.size()) out.Field("attenuation", attenuationNames[kind]);
+                out.Field("min_distance", own ? panner.MinimumDistance : event.MinimumDistance);
+                out.Field("max_distance", own ? panner.MaximumDistance : event.MaximumDistance);
+                out.Close('}');
+                return;
+            }
+        }
+    }
+    static bool closesLoop(const Studio::Transition& transition) {
+        return (transition.Flags & 2) || transition.Id == Detail::Combined(transition.Destination, Detail::LoopIdentity);
+    }
     static std::string propertyName(std::uint32_t number) {
         switch (number) {
             case 0: return "volume";
@@ -306,12 +418,23 @@ private:
         else if (const auto* nested = std::get_if<Studio::EventInstrument>(&instrument.Definition.Source)) {
             out.Field("kind", "event");
             reference("event", nested->Event);
+            out.Field("snapshot_intensity", nested->SnapshotIntensity);
+            out.Name("parameters"); out.Open('[');
+            for (const auto& parameter : nested->Parameters) {
+                out.Open('{');
+                reference("parameter", parameter.Parameter);
+                out.Field("value", parameter.Value);
+                out.Close('}');
+            }
+            out.Close(']');
         } else if (const auto* programmer = std::get_if<Studio::ProgrammerInstrument>(&instrument.Definition.Source)) {
             out.Field("kind", "programmer");
             out.Field("name", programmer->Name);
         } else if (const auto* command = std::get_if<Studio::CommandInstrument>(&instrument.Definition.Source)) {
             out.Field("kind", "command");
+            if (command->Type < commandNames.size()) out.Field("command", commandNames[command->Type]);
             reference("target", command->Target);
+            out.Field("value", command->Value);
         } else out.Field("kind", "silence");
         const auto& settings = instrument.Settings;
         out.Field("track", settings.Routing.Bus);
@@ -325,6 +448,7 @@ private:
         out.Field("stealing", settings.StealingMode);
         out.Field("source_offset", settings.SourceOffsetTicks);
         out.Field("start_offset_percent", settings.Properties.at(11));
+        writeCondition(settings.Trigger);
         writeCurves(instrument.Properties);
         if (!instrument.Variants) return;
         out.Field("play_mode", instrument.Variants->PlayMode);
@@ -356,6 +480,7 @@ private:
         out.Field("doppler_percent", event.DopplerPercent);
         out.Field("min_distance", event.MinimumDistance);
         out.Field("max_distance", event.MaximumDistance);
+        writeSpatializer(event);
         writeCurves(properties);
         out.Name("sheets"); out.Open('[');
         for (const auto& sheet : event.ParameterLayouts) if (const auto layout = project.ParameterLayouts.find(sheet); layout != project.ParameterLayouts.end()) {
@@ -378,18 +503,9 @@ private:
         const auto& model = timeline.Definition;
         out.Name("timeline"); out.Open('{');
         out.Field("length", Studio::TimelineDuration(timeline));
-        out.Name("instruments"); out.Open('[');
-        for (const auto* list : {&model.Triggered, &model.TimeLocked}) for (const auto& entry : *list) {
-            out.Open('{');
-            out.Field("start", entry.Start);
-            out.Field("length", entry.Duration);
-            out.Field("async", list == &model.Triggered);
-            writeInstrument(entry.Instrument);
-            out.Close('}');
-        }
-        out.Close(']');
-        std::set<Guid> loops;
-        for (const auto& transition : timeline.Transitions) if (transition.Flags & 2) loops.insert(transition.Destination);
+        writeSchedule(model.Triggered, model.TimeLocked);
+        std::map<Guid, const Studio::Transition*> loops;
+        for (const auto& transition : timeline.Transitions) if (closesLoop(transition)) loops.emplace(transition.Destination, &transition);
         for (const bool loop : {false, true}) {
             out.Name(loop ? "loop_regions" : "markers"); out.Open('[');
             for (const auto& marker : model.Markers) {
@@ -399,19 +515,34 @@ private:
                 out.Field("name", marker.Name);
                 out.Field(loop ? "start" : "position", marker.Position);
                 out.Field("length", marker.Duration);
+                if (loop) {
+                    writeCondition(loops.at(marker.Id)->Trigger);
+                    out.Field("probability", loops.at(marker.Id)->Probability);
+                    if (loops.at(marker.Id)->Sequence) writeSequence(*loops.at(marker.Id)->Sequence);
+                }
                 out.Close('}');
             }
             out.Close(']');
         }
         out.Name("transitions"); out.Open('[');
         for (const auto& transition : timeline.Transitions) {
-            if (transition.Flags & 2) continue;
+            if (closesLoop(transition)) continue;
             out.Open('{');
             out.Field("id", transition.Id);
             out.Field("destination", transition.Destination);
             out.Field("start", transition.Start);
             out.Field("end", transition.End);
             out.Field("probability", transition.Probability);
+            writeCondition(transition.Trigger);
+            if (transition.QuantizationMode && transition.QuantizationMode < quantizationNames.size()) {
+                out.Field("quantization", quantizationNames[transition.QuantizationMode]);
+                out.Field("quantization_interval", transition.QuantizationInterval);
+            }
+            out.Field("marker", (transition.Flags & 1) != 0);
+            out.Field("relative", (transition.Flags & 4) != 0);
+            out.Field("inverted", (transition.Flags & 8) != 0);
+            out.Field("magnet", (transition.Flags & 16) != 0);
+            if (transition.Sequence) writeSequence(*transition.Sequence);
             out.Close('}');
         }
         out.Close(']');
@@ -427,7 +558,12 @@ private:
         }
         out.Close(']');
         out.Name("sustain_points"); out.Open('[');
-        for (const auto& point : model.SustainPoints) out.Raw(std::to_string(point.Position));
+        for (const auto& point : model.SustainPoints) {
+            out.Open('{');
+            out.Field("position", point.Position);
+            writeCondition(point.Trigger);
+            out.Close('}');
+        }
         out.Close(']');
         out.Close('}');
     }
@@ -625,6 +761,12 @@ private:
         result.MatchesAny = any;
         for (const auto& item : value->Items) {
             auto entry = fields.Nested(item);
+            if (const auto* stopping = entry.Find("stopping")) {
+                if (stopping->Type != Json::Kind::Boolean || result.Stopping) throw FormatError("Expected true or false once: stopping");
+                result.Stopping = stopping->Boolean;
+                entry.Finish();
+                continue;
+            }
             RangeCondition range;
             range.Parameter = entry.RequireId("parameter");
             const auto minimum = entry.Number("min");
@@ -684,7 +826,136 @@ private:
         result.NewTrack = fields.Flag("new_track");
         result.Settings = instrumentChanges(fields);
         result.Playlist = playlistChanges(fields);
+        result.Transition = fields.Id("transition");
+        result.Programmer = fields.Text("programmer");
+        if (const auto* nested = fields.Find("nested_event")) result.Event = nestedEvent(fields, *nested);
+        if (const auto* order = fields.Find("command")) result.Command = command(fields, *order);
         return result;
+    }
+    static NestedEvent nestedEvent(Fields& fields, const Json& value) {
+        NestedEvent result;
+        if (value.Type == Json::Kind::String) {
+            result.Event = fields.Identity(value);
+            return result;
+        }
+        auto source = fields.Nested(value);
+        result.Event = source.RequireId("event");
+        result.SnapshotIntensity = source.Number("snapshot_intensity").value_or(100);
+        if (const auto* parameters = source.Find("parameters")) {
+            if (parameters->Type != Json::Kind::Array) throw FormatError("Expected an array: parameters");
+            for (const auto& item : parameters->Items) {
+                auto entry = fields.Nested(item);
+                const auto parameter = entry.RequireId("parameter");
+                const auto number = entry.Number("value");
+                if (!number) throw FormatError("Missing member: value");
+                result.Parameters.push_back({parameter, *number});
+                entry.Finish();
+            }
+        }
+        source.Finish();
+        return result;
+    }
+    static EventCommand command(Fields& fields, const Json& value) {
+        auto source = fields.Nested(value);
+        const auto kind = source.Text("kind").value_or("");
+        const auto found = std::find(commandNames.begin(), commandNames.end(), kind);
+        if (found == commandNames.end()) throw FormatError("Unknown command: " + kind);
+        EventCommand result;
+        result.Kind = static_cast<CommandKind>(found - commandNames.begin());
+        result.Target = source.RequireId("target");
+        result.Value = source.Number("value").value_or(0);
+        source.Finish();
+        return result;
+    }
+    static SpatializerChanges spatializer(Fields& fields) {
+        SpatializerChanges result;
+        if (const auto name = fields.Text("attenuation")) {
+            const auto found = std::find(attenuationNames.begin(), attenuationNames.end(), *name);
+            if (found == attenuationNames.end()) throw FormatError("Unknown attenuation: " + *name);
+            result.Attenuation = static_cast<Audio::Rolloff>(found - attenuationNames.begin());
+        }
+        result.MinimumDistance = fields.Number("min_distance");
+        result.MaximumDistance = fields.Number("max_distance");
+        return result;
+    }
+    static TransitionChanges transitionChanges(Fields& fields) {
+        TransitionChanges result;
+        result.Probability = fields.Number("probability");
+        result.Trigger = trigger(fields);
+        if (const auto name = fields.Text("quantization")) {
+            const auto found = std::find(quantizationNames.begin(), quantizationNames.end(), *name);
+            if (found == quantizationNames.end()) throw FormatError("Unknown quantization: " + *name);
+            result.Quantization = static_cast<Studio::QuantizationMode>(found - quantizationNames.begin());
+        }
+        result.QuantizationInterval = fields.Whole<std::uint32_t>("quantization_interval");
+        if (fields.Find("relative")) result.Relative = fields.Flag("relative");
+        if (fields.Find("inverted")) result.Inverted = fields.Flag("inverted");
+        if (const auto order = fields.Whole<std::uint32_t>("order")) result.Order = *order;
+        return result;
+    }
+    static std::vector<TransitionFade> fades(Fields& fields, const char* name) {
+        std::vector<TransitionFade> result;
+        const auto* list = fields.Find(name);
+        if (!list) return result;
+        if (list->Type != Json::Kind::Array) throw FormatError(std::string("Expected an array: ") + name);
+        for (const auto& item : list->Items) {
+            auto entry = fields.Nested(item);
+            result.push_back({entry.RequireId("track"), points(entry)});
+            entry.Finish();
+        }
+        return result;
+    }
+    static std::optional<std::uint64_t> audioKey(Fields& fields) {
+        const auto key = fields.Text("key");
+        const auto hash = fields.Text("hash");
+        if (key.has_value() == hash.has_value()) throw FormatError("Expected either key or hash");
+        if (key) return HashAudioKey(*key);
+        if (hash->size() != 16 || hash->find_first_not_of("0123456789abcdef") != std::string::npos) throw FormatError("A hash has 16 hexadecimal digits");
+        std::uint64_t result = 0;
+        for (const char digit : *hash) result = result << 4 | static_cast<std::uint64_t>(digit <= '9' ? digit - '0' : digit - 'a' + 10);
+        return result;
+    }
+    // Transitions, sustain points, nested events, commands, spatializers and
+    // audio tables. False: another kind of operation.
+    bool applyTimeline(const std::string& kind, Fields& fields, Guid& made) {
+        if (kind == "add-transition") {
+            TransitionSpec spec;
+            spec.Start = fields.Time("start").value_or(0);
+            spec.End = fields.Time("end");
+            spec.Magnet = fields.Flag("magnet");
+            spec.Destination = fields.RequireId("destination");
+            spec.Settings = transitionChanges(fields);
+            made = editor.AddTransition(fields.RequireId("event"), spec);
+        } else if (kind == "set-transition") {
+            auto changes = transitionChanges(fields);
+            changes.Start = fields.Time("start");
+            changes.End = fields.Time("end");
+            changes.Destination = fields.Id("destination");
+            editor.SetTransition(fields.RequireId("event"), fields.RequireId("transition"), changes);
+        } else if (kind == "set-transition-timeline") {
+            TransitionTimeline timeline;
+            timeline.Length = fields.RequireTime("length");
+            timeline.SourceLength = fields.Time("source_length").value_or(0);
+            timeline.DestinationLength = fields.Time("destination_length").value_or(0);
+            timeline.SourceFades = fades(fields, "source_fades");
+            timeline.DestinationFades = fades(fields, "destination_fades");
+            editor.SetTransitionTimeline(fields.RequireId("event"), fields.RequireId("transition"), timeline);
+        } else if (kind == "remove-transition-timeline") editor.RemoveTransitionTimeline(fields.RequireId("event"), fields.RequireId("transition"));
+        else if (kind == "add-sustain-point") editor.AddSustainPoint(fields.RequireId("event"), fields.RequireTime("position"), trigger(fields).value_or(TriggerCondition{}));
+        else if (kind == "set-sustain-point") editor.SetSustainPoint(fields.RequireId("event"), fields.RequireTime("position"), fields.Time("new_position"), trigger(fields));
+        else if (kind == "remove-sustain-point") editor.RemoveSustainPoint(fields.RequireId("event"), fields.RequireTime("position"));
+        else if (kind == "set-nested-event") editor.SetNestedEvent(fields.RequireId("instrument"), nestedEvent(fields, fields.Require("nested_event")));
+        else if (kind == "set-command") editor.SetCommand(fields.RequireId("instrument"), command(fields, fields.Require("command")));
+        else if (kind == "add-spatializer") editor.AddSpatializer(fields.RequireId("event"), spatializer(fields));
+        else if (kind == "set-spatializer") editor.SetSpatializer(fields.RequireId("event"), spatializer(fields));
+        else if (kind == "remove-spatializer") editor.RemoveSpatializer(fields.RequireId("event"));
+        else if (kind == "set-audio-key") {
+            const auto sample = fields.Whole<std::uint32_t>("sample");
+            if (!sample) throw FormatError("Missing member: sample");
+            editor.SetAudioKey(*audioKey(fields), fields.Whole<std::uint32_t>("bank").value_or(0), *sample);
+        } else if (kind == "remove-audio-key") editor.RemoveAudioKey(*audioKey(fields));
+        else return false;
+        return true;
     }
     static EventChanges eventChanges(Fields& fields) {
         EventChanges result;
@@ -753,6 +1024,12 @@ private:
             spec.Output = fields.Id("output");
             spec.Looped = fields.Flag("looped");
             spec.Settings = eventChanges(fields);
+            spec.Public = !fields.Flag("nested_only");
+            if (const auto* panner = fields.Find("spatializer")) {
+                auto entry = fields.Nested(*panner);
+                spec.Spatializer = spatializer(entry);
+                entry.Finish();
+            }
             if (const auto* instrument = fields.Find("instrument")) {
                 auto entry = fields.Nested(*instrument);
                 spec.Instrument = instrumentSpec(entry);
@@ -805,15 +1082,7 @@ private:
         else if (kind == "loop-instrument") return editor.AddLoopRegion(fields.RequireId("event"), fields.RequireId("instrument"));
         else if (kind == "set-loop-region") editor.SetLoopRegion(fields.RequireId("event"), fields.RequireId("region"), fields.RequireTime("start"), fields.RequireTime("length"));
         else if (kind == "remove-loop-region") editor.RemoveLoopRegion(fields.RequireId("event"), fields.RequireId("region"));
-        else if (kind == "set-transition") {
-            TransitionChanges changes;
-            changes.Start = fields.Time("start");
-            changes.End = fields.Time("end");
-            changes.Destination = fields.Id("destination");
-            changes.Probability = fields.Number("probability");
-            changes.Trigger = trigger(fields);
-            editor.SetTransition(fields.RequireId("event"), fields.RequireId("transition"), changes);
-        } else if (kind == "remove-transition") editor.RemoveTransition(fields.RequireId("event"), fields.RequireId("transition"));
+        else if (kind == "remove-transition") editor.RemoveTransition(fields.RequireId("event"), fields.RequireId("transition"));
         else if (kind == "add-tempo-marker") {
             const auto tempo = fields.Number("bpm");
             if (!tempo) throw FormatError("Missing member: bpm");
@@ -839,7 +1108,11 @@ private:
         }
         else if (kind == "set-automation") editor.SetAutomation(fields.RequireId("automation"), points(fields));
         else if (kind == "remove-automation") editor.RemoveAutomation(fields.RequireId("automation"));
-        else throw FormatError("Unknown operation");
+        else {
+            Guid made{};
+            if (!applyTimeline(kind, fields, made)) throw FormatError("Unknown operation");
+            return made;
+        }
         return {};
     }
     DocumentEditor& editor;

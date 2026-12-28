@@ -26,7 +26,7 @@ set_target_properties(OpenFmodPlayBanks PROPERTIES CXX_EXTENSIONS OFF)
 
 
 target_sources(OpenFmodChecks PRIVATE Studio/Playback/Follower.cpp BankTools.cpp)
-target_sources(OpenFmodChecks PRIVATE BankDocument.cpp BankMixer.cpp)
+target_sources(OpenFmodChecks PRIVATE BankDocument.cpp BankMixer.cpp BankSchedule.cpp)
 target_sources(OpenFmodChecks PRIVATE SoundEditor.cpp)
 if(TARGET openfmod-bank)
     add_executable(OpenFmodBankCliChecks BankCli.cpp)

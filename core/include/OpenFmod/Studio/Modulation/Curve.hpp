@@ -15,8 +15,8 @@ public:
     Curve(Bank::Guid id, Bank::Guid input, std::vector<CurvePoint> points);
     const Bank::Guid& GetId() const;
     const Bank::Guid& GetInput() const;
+    const std::vector<CurvePoint>& GetPoints() const { return points; }
     bool IsEmpty() const;
-    const std::vector<CurvePoint>& GetPoints() const;
     std::pair<std::uint32_t, std::uint32_t> GetTickRange() const;
     float Evaluate(float position) const;
     float EvaluateTick(std::uint32_t tick) const;

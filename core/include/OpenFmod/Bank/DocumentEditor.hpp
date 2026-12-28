@@ -24,9 +24,10 @@ namespace Detail { struct PropertySetup; }
 // parameters, automation, waves and paths. A record is rewritten only where an
 // edit applies. Times are timeline ticks, 48000 a second.
 //
-// Edits of effects, the mixer, snapshots and modulators apply as a whole or not
-// at all. Another edit that throws may have been applied in part: run it in
-// Apply(), or drop the editor. Save() returns nothing that does not load again.
+// Edits of effects, the mixer, snapshots and modulators, and adding events,
+// instruments and spatializers, apply as a whole or not at all. Another edit that
+// throws may have been applied in part: run it in Apply(), or drop the editor.
+// Save() returns nothing that does not load again.
 struct WaveChoice {
     Guid Wave{};
     float Weight = 1;

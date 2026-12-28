@@ -1,5 +1,6 @@
 #include "OpenFmod/Bank/DocumentEditor.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
+#include "DocumentProperty.hpp"
 #include "DocumentRecord.hpp"
 #include <algorithm>
 #include <iterator>
@@ -141,13 +142,14 @@ void DocumentEditor::SetTransitionTimeline(const Guid& event, const Guid& id, co
     std::set<Guid> gone;
     for (const auto& range : {fields.SourceFades, fields.DestinationFades}) for (const auto entry : ReadElements(record, range)) gone.insert(GuidAt(entry, 16));
     std::vector<Node> curves;
+    const PropertySetup gain{0, 0, {}, {{0, 0}, {1, 1}}};
     const auto encode = [&](const std::vector<TransitionFade>& fades) {
         std::vector<std::string> entries;
         for (const auto& fade : fades) {
             if (std::find(tracks.begin(), tracks.end(), fade.Track) == tracks.end()) throw FormatError("The event has no track " + FormatGuid(fade.Track));
             if (std::any_of(entries.begin(), entries.end(), [&](const auto& entry) { return GuidAt(entry, 0) == fade.Track; })) throw FormatError("The track fades twice: " + FormatGuid(fade.Track));
             const auto curve = newGuid("transition fade");
-            curves.push_back(bank.MakeLeaf("CURV", encodeCurve(curve, {}, fade.Points, true, AutomatedProperty::Fade)));
+            curves.push_back(bank.MakeLeaf("CURV", encodeCurve(curve, {}, fade.Points, true, gain)));
             std::string entry;
             AppendGuid(entry, fade.Track);
             AppendGuid(entry, curve);
