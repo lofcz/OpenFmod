@@ -34,6 +34,7 @@ void CheckStreamPool();
 void CheckVersions();
 void CheckScatter();
 void CheckBankTools();
+void CheckBankDocument();
 void CheckLifecycle();
 void CheckLibrary();
 namespace {
@@ -95,6 +96,7 @@ int main() {
     check("Lifecycle", CheckLifecycle);
     check("Library", CheckLibrary);
     check("BankTools", CheckBankTools);
+    check("BankDocument", CheckBankDocument);
     check("Container", checkContainer);
     return failed;
 }

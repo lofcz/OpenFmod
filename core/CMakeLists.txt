@@ -9,6 +9,10 @@ add_library(OpenFmod STATIC
     src/Bank/Document.cpp
     src/Bank/DocumentRecord.cpp
     src/Bank/DocumentShape.cpp
+    src/Bank/DocumentEditor.cpp
+    src/Bank/DocumentTimeline.cpp
+    src/Bank/DocumentMix.cpp
+    src/Bank/DocumentValidation.cpp
     src/Sound/Bank.cpp
     src/Sound/Metadata.cpp
     src/Sound/Decode.cpp

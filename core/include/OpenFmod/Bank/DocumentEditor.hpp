@@ -1,0 +1,256 @@
+#ifndef OPENFMOD_BANK_DOCUMENTEDITOR_HPP
+#define OPENFMOD_BANK_DOCUMENTEDITOR_HPP
+#include "OpenFmod/Bank/Catalog.hpp"
+#include "OpenFmod/Bank/Document.hpp"
+#include "OpenFmod/Bank/Sources.hpp"
+#include "OpenFmod/Studio/Modulation/Curve.hpp"
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+namespace OpenFmod::Bank {
+// Edits the studio layer of a bank: events, instruments, timelines, buses,
+// parameters, automation, waves and paths. A record is rewritten only where an
+// edit applies. Times are timeline ticks, 48000 a second.
+//
+// An edit that throws may have been applied in part: work on a copy, or drop
+// the editor. Save() returns nothing that does not load again.
+struct WaveChoice {
+    Guid Wave{};
+    float Weight = 1;
+};
+struct RangeCondition {
+    Guid Parameter{};
+    float Minimum{};
+    float Maximum{};
+    bool IncludesMaximum = true;
+    bool Inverted = false;
+};
+struct TriggerCondition {
+    std::vector<RangeCondition> Ranges; // None: always.
+    bool MatchesAny = false; // One range suffices instead of all.
+};
+struct InstrumentChanges {
+    std::optional<float> VolumeDecibels;
+    std::optional<float> PitchSemitones;
+    std::optional<std::int32_t> LoopCount; // -1 repeats without end.
+    std::optional<float> Probability; // Percent.
+    std::optional<float> MinimumDelayMilliseconds;
+    std::optional<float> MaximumDelayMilliseconds;
+    std::optional<std::uint32_t> MaximumInstances;
+    std::optional<std::uint32_t> Stealing; // 0 rejects, 2 stops the oldest.
+    std::optional<std::uint32_t> SourceOffset; // Ticks into the sound.
+    std::optional<float> StartOffsetPercent;
+    std::optional<TriggerCondition> Trigger;
+};
+struct PlaylistChanges {
+    std::optional<std::uint32_t> PlayMode; // 0 in order, 1 random, 2 shuffled.
+    std::optional<std::uint32_t> SelectionMode; // 0 keeps the first choice.
+};
+struct InstrumentSpec {
+    std::vector<WaveChoice> Waves; // One: a single instrument, more: a multi instrument.
+    std::uint32_t Start{};
+    std::optional<std::uint32_t> Length; // Unset: that of the longest sound.
+    bool Asynchronous = false;
+    std::optional<Guid> Parameter; // On this parameter's sheet instead of the timeline.
+    std::optional<Guid> Track; // A group bus of the event. Unset: its first.
+    bool NewTrack = false;
+    InstrumentChanges Settings;
+    PlaylistChanges Playlist;
+    std::optional<Guid> Id;
+};
+struct EventChanges {
+    std::optional<std::uint32_t> MaximumInstances;
+    std::optional<std::uint32_t> Stealing; // Studio::StealingMode.
+    std::optional<std::uint32_t> Priority;
+    std::optional<float> CooldownSeconds;
+    std::optional<float> DopplerPercent;
+    std::optional<float> MinimumDistance;
+    std::optional<float> MaximumDistance;
+};
+struct EventSpec {
+    std::string Path;
+    std::optional<Guid> Output; // The bus it plays into; unset: none, as for a master bank.
+    std::optional<InstrumentSpec> Instrument;
+    bool Looped = false; // Loops the instrument in a loop region over it.
+    EventChanges Settings;
+    std::optional<Guid> Id;
+};
+struct BusChanges {
+    std::optional<float> VolumeDecibels;
+    std::optional<float> PitchSemitones;
+    std::optional<std::int32_t> MaximumInstances;
+    std::optional<std::int32_t> Stealing;
+    std::optional<Guid> Parent;
+};
+struct ParameterChanges {
+    std::optional<std::string> Name;
+    std::optional<float> Minimum;
+    std::optional<float> Maximum;
+    std::optional<float> Default;
+    std::optional<float> SeekSpeed; // Up to FEV 142.
+    std::optional<float> DescendingSeekSpeed;
+    std::optional<std::vector<std::string>> Labels; // From FEV 139 on.
+};
+struct TransitionChanges {
+    std::optional<std::uint32_t> Start;
+    std::optional<std::uint32_t> End;
+    std::optional<Guid> Destination;
+    std::optional<float> Probability;
+    std::optional<TriggerCondition> Trigger;
+};
+struct AutomationPoint {
+    float Position{}; // Ticks on the timeline, else the parameter's value.
+    float Value{}; // Decibels, semitones, percent, or 0 to 1 for a fade.
+    float Tension{};
+    Studio::Interpolation Type{};
+};
+enum class AutomatedProperty : std::uint32_t { Volume = 0, Pitch = 1, Fade = 4, StartOffset = 11 };
+class DocumentEditor {
+public:
+    explicit DocumentEditor(Document bank, std::optional<Document> strings = std::nullopt);
+    const Document& GetBank() const;
+    // A path from either bank, or a GUID in braces.
+    Guid Resolve(std::string_view text) const;
+    std::string GetPath(const Guid& id) const; // Empty when unnamed.
+    const std::vector<CatalogEntry>& GetCatalog() const;
+
+    std::vector<Guid> GetTracks(const Guid& event) const; // Without its master track.
+    Guid GetMasterTrack(const Guid& event) const;
+    std::vector<Guid> GetInstruments(const Guid& event) const; // On its timeline and sheets.
+
+    Guid AddWave(std::uint32_t bank, std::uint32_t sample, LoadingMode mode = LoadingMode::Compressed, std::optional<Guid> id = std::nullopt);
+    // The first wave of that sample; adds one if there is none.
+    Guid RequireWave(std::uint32_t bank, std::uint32_t sample);
+    Guid RequireWave(std::string_view sampleName);
+    void SetWave(const Guid& wave, std::uint32_t bank, std::uint32_t sample, std::optional<LoadingMode> mode = std::nullopt);
+    void RemoveWave(const Guid& wave);
+    std::uint32_t GetWaveLength(const Guid& wave) const;
+
+    Guid AddEvent(const EventSpec& spec);
+    Guid CloneEvent(const Guid& event, const std::string& path, std::optional<Guid> id = std::nullopt);
+    void RemoveEvent(const Guid& event);
+    void ClearTimeline(const Guid& event);
+    void SetEvent(const Guid& event, const EventChanges& changes);
+    void SetEventOutput(const Guid& event, const Guid& bus);
+
+    Guid AddInstrument(const Guid& event, const InstrumentSpec& spec);
+    void RemoveInstrument(const Guid& event, const Guid& instrument);
+    void SetInstrument(const Guid& instrument, const InstrumentChanges& changes);
+    void SetInstrumentWave(const Guid& instrument, const Guid& wave);
+    void MoveInstrument(const Guid& event, const Guid& instrument, std::uint32_t start);
+    // Ripple moves what follows the old end, loop regions around it included.
+    void ResizeInstrument(const Guid& event, const Guid& instrument, std::uint32_t length, bool ripple = false);
+    std::uint32_t GetInstrumentLength(const Guid& instrument) const; // Of its longest sound, in ticks.
+    Guid AddPlaylistEntry(const Guid& instrument, const WaveChoice& choice, std::optional<std::size_t> index = std::nullopt);
+    void RemovePlaylistEntry(const Guid& instrument, std::size_t index);
+    void SetPlaylistWeight(const Guid& instrument, std::size_t index, float weight);
+    void SetPlaylist(const Guid& instrument, const PlaylistChanges& changes);
+
+    Guid AddMarker(const Guid& event, const std::string& name, std::uint32_t position, std::uint32_t length = 0);
+    void SetMarker(const Guid& event, const Guid& marker, std::optional<std::string> name, std::optional<std::uint32_t> position, std::optional<std::uint32_t> length);
+    void RemoveMarker(const Guid& event, const Guid& marker);
+    // Returns the marker at the start of the region, which stands for it.
+    Guid AddLoopRegion(const Guid& event, std::uint32_t start, std::uint32_t length);
+    Guid AddLoopRegion(const Guid& event, const Guid& instrument); // Around the instrument.
+    void SetLoopRegion(const Guid& event, const Guid& region, std::uint32_t start, std::uint32_t length);
+    void RemoveLoopRegion(const Guid& event, const Guid& region);
+    void SetTransition(const Guid& event, const Guid& transition, const TransitionChanges& changes);
+    void RemoveTransition(const Guid& event, const Guid& transition);
+    Guid AddTempoMarker(const Guid& event, std::uint32_t position, float beatsPerMinute, std::uint32_t numerator = 4, std::uint32_t denominator = 4);
+    void SetTempoMarker(const Guid& event, const Guid& marker, std::optional<std::uint32_t> position, std::optional<float> beatsPerMinute, std::optional<std::uint32_t> numerator, std::optional<std::uint32_t> denominator);
+    void RemoveTempoMarker(const Guid& event, const Guid& marker);
+
+    void SetBus(const Guid& bus, const BusChanges& changes);
+
+    // Gives the event a parameter of its own, or one that the bank has already.
+    Guid AddParameter(const Guid& event, const ParameterChanges& parameter);
+    void AttachParameter(const Guid& event, const Guid& parameter);
+    void RemoveParameter(const Guid& event, const Guid& parameter);
+    void SetParameter(const Guid& parameter, const ParameterChanges& changes);
+
+    // Draws a property of an instrument or bus of the event over its timeline
+    // or over a parameter. Returns the controller.
+    Guid AddAutomation(const Guid& event, const Guid& target, AutomatedProperty property, std::optional<Guid> parameter, const std::vector<AutomationPoint>& points);
+    void SetAutomation(const Guid& controller, const std::vector<AutomationPoint>& points);
+    void RemoveAutomation(const Guid& controller);
+    std::vector<AutomationPoint> GetAutomation(const Guid& controller) const;
+
+    void SetPath(const Guid& id, const std::string& path); // Adds or renames.
+    void RemovePath(const Guid& id);
+
+    // Serialise, read back and check. Throws rather than return a bank with a
+    // reference that did not dangle before. `others` are banks loaded beside it.
+    std::string Save(const std::vector<std::string_view>& others = {}) const;
+    bool HasStrings() const;
+    bool HasChangedPaths() const;
+    std::string SaveStrings() const;
+private:
+    using Node = Document::Node;
+    Document bank;
+    std::optional<Document> strings;
+    std::uint32_t version{};
+    std::vector<CatalogEntry> catalog;
+    bool pathsChanged{};
+    mutable std::map<std::string, std::map<Guid, std::size_t>> index;
+    mutable std::shared_ptr<const Sources> sources;
+    std::string identitySeed;
+    std::uint64_t created{};
+
+    Node* collection(std::string_view form);
+    const Node* collection(std::string_view form) const;
+    Node& requireCollection(std::string_view form);
+    static Guid identity(const Node& node);
+    Node* find(std::string_view form, const Guid& id);
+    const Node* find(std::string_view form, const Guid& id) const;
+    Node& require(std::string_view form, const Guid& id);
+    const Node& require(std::string_view form, const Guid& id) const;
+    Node* findInstrument(const Guid& id);
+    const Node* findInstrument(const Guid& id) const;
+    Node& requireInstrument(const Guid& id);
+    const Node& requireInstrument(const Guid& id) const;
+    std::string formOf(const Guid& id) const;
+    void insert(std::string_view form, Node node);
+    void erase(const std::set<Guid>& ids);
+    void set(Node& leaf, std::string value);
+    Guid newGuid(std::string_view purpose, std::optional<Guid> wanted = std::nullopt);
+    const Sources& readSources() const;
+    std::optional<Guid> user(const std::set<Guid>& ids) const;
+    void removeHashes(const std::set<Guid>& ids);
+
+    std::set<Guid> owned(const Guid& event) const;
+    void collectProperties(const Node& owner, std::set<Guid>& result) const;
+    void collectInstrument(const Guid& id, std::set<Guid>& result) const;
+    void collectBus(std::string_view form, const Guid& id, std::set<Guid>& result) const;
+    void dropControllers(const std::set<Guid>& ids);
+
+    Node& timelineOf(const Guid& event);
+    const Node& timelineOf(const Guid& event) const;
+    Node& timelineBody(const Guid& event);
+    std::vector<Guid> eventInstruments(const Guid& event) const;
+    void refresh(const Guid& event);
+    void refreshUsers(const Guid& object); // Of an instrument, a wave or a nested event.
+    // Empty when the answer lies in another bank.
+    std::optional<bool> isOneshot(const Guid& event) const;
+    std::optional<bool> instrumentOneshot(const Guid& id) const;
+    std::optional<bool> streams(const Guid& instrument) const;
+    void countEvents(int change);
+
+    Node instrumentSettings(const Guid& owner, const Guid& bus, std::uint32_t channelLayout);
+    Node waveInstrument(const Guid& id, const Guid& wave, const Guid& owner, const Guid& bus);
+    std::uint32_t channelLayout(const Guid& wave) const;
+    std::string encodeTrigger(const TriggerCondition& trigger) const;
+    Guid layoutOf(const Guid& event, const Guid& parameter) const;
+    void addLayout(const Guid& event, const Guid& parameter);
+    std::string encodeCurve(const Guid& curve, const Guid& controller, const std::vector<AutomationPoint>& points, bool timeline, AutomatedProperty property) const;
+    Guid requireMapping(const Guid& target, AutomatedProperty property);
+    bool followsTimeline(const Guid& controller) const;
+    std::vector<std::uint32_t> curveTicks(const Guid& controller) const;
+    void setCurveTicks(const Guid& controller, const std::vector<std::uint32_t>& ticks);
+    void setPannerRange(const Guid& bus, std::optional<float> minimum, std::optional<float> maximum, bool always);
+    void saveCatalog();
+};
+}
+#endif
