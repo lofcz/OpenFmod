@@ -6,6 +6,8 @@ add_library(OpenFmod STATIC
     src/Bank/Patcher.cpp
     src/Bank/Inspector.cpp
     src/Bank/Builder.cpp
+    src/Bank/Document.cpp
+    src/Bank/DocumentRecord.cpp
     src/Sound/Bank.cpp
     src/Sound/Metadata.cpp
     src/Sound/Decode.cpp
