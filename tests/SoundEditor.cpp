@@ -2,6 +2,7 @@
 #include "OpenFmod/Bank/Patcher.hpp"
 #include "OpenFmod/Bank/Sources.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include "OpenFmod/Binary/Md5.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "Data/Writer.hpp"
 #include <algorithm>
@@ -167,7 +168,34 @@ void checkSoundChunks() {
     broken[table + 8] = static_cast<char>(broken[table + 8] - 32);
     rejection([&] { readSources(broken); }, "Sound bank outside its SND chunk accepted");
 }
+
+void checkLayout() {
+    require(Binary::FormatHex(Binary::Md5("")) == "d41d8cd98f00b204e9800998ecf8427e"
+        && Binary::FormatHex(Binary::Md5("abc")) == "900150983cd24fb0d6963f7d28e17f72"
+        && Binary::FormatHex(Binary::Md5("12345678901234567890123456789012345678901234567890123456789012345678901234567890"))
+            == "57edf4a22be3c955ac49da2e2107b67a", "Wrong MD5");
+    // The rate of code 3 is stored in full, and more than the usual channels as layers.
+    for (const std::uint32_t rate : {11025u, 12000u, 12345u}) {
+        auto sample = tone("rate", 20, 3);
+        sample.Rate = rate;
+        const auto bytes = Sound::WriteFsb5Pcm16(std::vector{sample});
+        std::string chunk;
+        TestData::Append(chunk, rate, 4);
+        const auto bank = Sound::ReadBank(bytes);
+        require(bytes[60] == 1 && bytes.substr(72, 4) == chunk && bank.Samples[0].Rate == rate
+            && bank.Samples[0].Channels == 3, "Unusual rate or channel count stored wrongly");
+        // 20 frames and FMOD's tail of 16, padded.
+        require(bank.Samples[0].Data.size() == 224, "PCM16 audio lacks its silent tail");
+    }
+    // The data starts at a multiple of 32, named or not, as FMOD's own banks have it.
+    for (const char* name : {"", "a", "longer"}) {
+        const auto bytes = Sound::WriteFsb5Float({tone(name, 40, 6), tone(name, 9)});
+        const auto bank = Sound::ReadBank(bytes);
+        require((bank.Samples[0].Data.data() - bytes.data()) % 32 == 0 && bytes.size() % 32 == 0, "Sample data is not aligned");
+    }
+}
 }
 void CheckSoundEditor() {
     checkSoundChunks();
+    checkLayout();
 }

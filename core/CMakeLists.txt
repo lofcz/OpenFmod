@@ -1,5 +1,6 @@
 add_library(OpenFmod STATIC
     src/Binary/Reader.cpp
+    src/Binary/Md5.cpp
     src/Bank/Container.cpp
     src/Bank/Catalog.cpp
     src/Bank/Sources.cpp

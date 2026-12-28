@@ -1,6 +1,7 @@
 #include "OpenFmod/Sound/Writer.hpp"
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
+#include "OpenFmod/Binary/Md5.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <vorbis/vorbisenc.h>
 #include <algorithm>
@@ -107,11 +108,6 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         }
 
         std::vector<MetadataChunk> metadata;
-        if (needChannelMeta) {
-            MetadataChunk chunk{1, {}};
-            appendUnsigned(chunk.Payload, sample.Channels, 1);
-            metadata.push_back(std::move(chunk));
-        }
         if (needRateMeta) {
             MetadataChunk chunk{2, {}};
             appendUnsigned(chunk.Payload, sample.Rate, 4);
@@ -124,9 +120,12 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
             metadata.push_back(std::move(chunk));
         }
         if (!sample.Cues.empty()) {
-            MetadataChunk chunk{4, {}};
+            const bool named = std::any_of(sample.Cues.begin(), sample.Cues.end(),
+                [](const auto& cue) { return !cue.Name.empty(); });
+            MetadataChunk chunk{named ? 4u : 5u, {}};
             for (const auto& cue : sample.Cues) {
                 appendUnsigned(chunk.Payload, cue.Frame, 4);
+                if (!named) continue;
                 chunk.Payload.append(cue.Name);
                 chunk.Payload.append(256 - cue.Name.size(), '\0');
             }
@@ -145,6 +144,12 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         if (sample.Peak != 1.0f) {
             MetadataChunk chunk{13, {}};
             appendFloat(chunk.Payload, sample.Peak);
+            metadata.push_back(std::move(chunk));
+        }
+        if (needChannelMeta) {
+            // As layers of the one channel that the header counts.
+            MetadataChunk chunk{14, {}};
+            appendUnsigned(chunk.Payload, sample.Channels, 4);
             metadata.push_back(std::move(chunk));
         }
 
@@ -193,44 +198,7 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         nameSection.append(stringBlob);
     }
 
-    if (headers.size() > std::numeric_limits<std::uint32_t>::max()
-        || nameSection.size() > std::numeric_limits<std::uint32_t>::max()
-        || dataSection.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw FormatError("FSB5 section exceeds 4 GiB limit");
-    }
-
-    constexpr std::size_t kHeaderBytes = 60;
-    if (headers.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes
-        || nameSection.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size()
-        || dataSection.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size() - nameSection.size()) {
-        throw FormatError("FSB5 total size exceeds memory limit");
-    }
-
-    std::string result;
-    result.reserve(kHeaderBytes + headers.size() + nameSection.size() + dataSection.size());
-    result.append("FSB5", 4);
-    appendUnsigned(result, 1, 4); // version
-    appendUnsigned(result, samples.size(), 4);
-    appendUnsigned(result, headers.size(), 4);
-    appendUnsigned(result, nameSection.size(), 4);
-    appendUnsigned(result, dataSection.size(), 4);
-    appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
-    appendUnsigned(result, codec == CodecId::Vorbis ? 1u : 0u, 4); // dataVersion
-    appendUnsigned(result, 0, 4); // flags
-    // 24-byte deterministic content hash/GUID block.
-    const std::uint32_t h1 = Binary::Crc32(headers);
-    const std::uint32_t h2 = Binary::Crc32(nameSection);
-    const std::uint32_t h3 = Binary::Crc32(dataSection);
-    appendUnsigned(result, h1, 4);
-    appendUnsigned(result, h2, 4);
-    appendUnsigned(result, h3, 4);
-    appendUnsigned(result, h1 ^ h2 ^ h3, 4);
-    appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
-    appendUnsigned(result, static_cast<std::uint32_t>(samples.size()), 4);
-    result.append(headers);
-    result.append(nameSection);
-    result.append(dataSection);
-    return result;
+    return JoinFsb5(codec, codec == CodecId::Vorbis ? 1u : 0u, samples.size(), std::move(headers), std::move(nameSection), dataSection);
 }
 
 std::int16_t floatToPcm16(float value) {
@@ -269,6 +237,8 @@ std::string WriteFsb5Pcm16(const std::vector<Pcm16SampleInput>& samples) {
         for (const auto s : input.Samples) {
             appendUnsigned(item.Payload, static_cast<std::uint16_t>(s), 2);
         }
+        // FMOD's own banks have 16 silent frames after PCM16 audio.
+        item.Payload.append(std::size_t{16} * input.Channels * 2, '\0');
         encoded.push_back(std::move(item));
     }
     return writeFsb5(CodecId::Pcm16, encoded);
@@ -376,7 +346,11 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
         item.VorbisSetup = Binary::Crc32(
             {reinterpret_cast<const char*>(setup.packet), static_cast<std::size_t>(setup.bytes)});
 
-        constexpr std::uint32_t kSeekInterval = 4096;
+        // As in FMOD's own banks there is a seek point for each full second:
+        // the last packet that ends by then.
+        std::uint64_t nextSecond = input.Rate;
+        SeekPoint previous{};
+        bool complete = false;
         auto drainBlocks = [&]() {
             while (vorbis_analysis_blockout(&encoder.Dsp, &encoder.Block) == 1) {
                 if (vorbis_analysis(&encoder.Block, nullptr) || vorbis_bitrate_addblock(&encoder.Block)) {
@@ -384,7 +358,7 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
                 }
                 ogg_packet packet{};
                 while (vorbis_bitrate_flushpacket(&encoder.Dsp, &packet)) {
-                    if (packet.bytes <= 0) continue;
+                    if (packet.bytes <= 0 || complete) continue;
                     if (packet.bytes > 65535) throw FormatError("Vorbis packet exceeds FSB5 size limit");
                     const std::size_t pktOffset = item.Payload.size();
                     if (pktOffset > std::numeric_limits<std::uint32_t>::max()) {
@@ -393,13 +367,12 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
                     appendUnsigned(item.Payload, static_cast<std::uint16_t>(packet.bytes), 2);
                     item.Payload.append(reinterpret_cast<const char*>(packet.packet),
                                         static_cast<std::size_t>(packet.bytes));
-                    if (packet.granulepos > 0 && static_cast<std::uint64_t>(packet.granulepos) < totalFrames) {
-                        const auto granule = static_cast<std::uint32_t>(packet.granulepos);
-                        if ((item.SeekPoints.empty() && granule >= kSeekInterval)
-                            || (!item.SeekPoints.empty() && granule >= item.SeekPoints.back().Frame + kSeekInterval)) {
-                            item.SeekPoints.push_back(SeekPoint{granule, static_cast<std::uint32_t>(pktOffset)});
-                        }
+                    const auto end = static_cast<std::uint64_t>(std::max<ogg_int64_t>(packet.granulepos, 0));
+                    for (; end > nextSecond && nextSecond < totalFrames; nextSecond += input.Rate) {
+                        item.SeekPoints.push_back(previous);
                     }
+                    complete = end >= totalFrames;
+                    previous = {static_cast<std::uint32_t>(std::min<std::uint64_t>(end, totalFrames)), static_cast<std::uint32_t>(pktOffset)};
                 }
             }
         };
@@ -432,5 +405,42 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
         encoded.push_back(std::move(item));
     }
     return writeFsb5(CodecId::Vorbis, encoded);
+}
+
+std::string JoinFsb5(CodecId codec, std::uint32_t dataVersion, std::size_t sampleCount,
+                     std::string headers, std::string names, std::string_view data) {
+    constexpr std::size_t kHeaderBytes = 60;
+    (names.empty() ? headers : names).append((32 - (kHeaderBytes + headers.size() + names.size()) % 32) % 32, '\0');
+    if (headers.size() > std::numeric_limits<std::uint32_t>::max()
+        || names.size() > std::numeric_limits<std::uint32_t>::max()
+        || data.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw FormatError("FSB5 section exceeds 4 GiB limit");
+    }
+
+    if (headers.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes
+        || names.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size()
+        || data.size() > std::numeric_limits<std::size_t>::max() - kHeaderBytes - headers.size() - names.size()) {
+        throw FormatError("FSB5 total size exceeds memory limit");
+    }
+
+    std::string result;
+    result.reserve(kHeaderBytes + headers.size() + names.size() + data.size());
+    result.append("FSB5", 4);
+    appendUnsigned(result, 1, 4); // version
+    appendUnsigned(result, sampleCount, 4);
+    appendUnsigned(result, headers.size(), 4);
+    appendUnsigned(result, names.size(), 4);
+    appendUnsigned(result, data.size(), 4);
+    appendUnsigned(result, static_cast<std::uint32_t>(codec), 4);
+    appendUnsigned(result, dataVersion, 4);
+    appendUnsigned(result, 0, 4); // flags
+    // The hash covers the sample headers and this header, up to here and zeroed after.
+    const auto hash = Binary::Md5(headers + result + std::string(kHeaderBytes - result.size(), '\0'));
+    appendUnsigned(result, 0, 8);
+    result.append(reinterpret_cast<const char*>(hash.data()), hash.size());
+    result.append(headers);
+    result.append(names);
+    result.append(data);
+    return result;
 }
 }

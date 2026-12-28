@@ -506,7 +506,7 @@ void checkPatchBankAndStudioPlayback() {
 }
 
 void checkVorbisFsb5WriterAndSeek() {
-    // 16384 frames @ 48kHz mono + 12000 frames @ 44.1kHz stereo => exercises Type-11 setup CRC32 + seek tables!
+    // 100000 frames @ 48kHz mono + 12000 frames @ 44.1kHz stereo => exercises Type-11 setup CRC32 + seek tables!
     OpenFmod::Sound::SampleInput mono;
     mono.Name = "vorbis_mono_sine";
     mono.Rate = 48000;
@@ -514,7 +514,7 @@ void checkVorbisFsb5WriterAndSeek() {
     mono.Repeat = OpenFmod::Sound::Loop{1024, 15000};
     mono.Cues.push_back(OpenFmod::Sound::Cue{4096, "mid"});
     mono.Peak = 0.5f;
-    mono.Samples.resize(16384);
+    mono.Samples.resize(100000);
     for (std::size_t i = 0; i < mono.Samples.size(); ++i) {
         mono.Samples[i] = 0.35f * std::sin(static_cast<float>(i) * 0.057595865f);
     }
@@ -535,7 +535,10 @@ void checkVorbisFsb5WriterAndSeek() {
         || bank.DataVersion != 1 || bank.Samples.size() != 2) {
         throw std::runtime_error("WriteFsb5Vorbis header mismatch");
     }
-    if (!bank.Samples[0].VorbisSetup || bank.Samples[0].SeekPoints.empty()
+    // One seek point per full second, at the last packet that ends by then.
+    if (!bank.Samples[0].VorbisSetup || bank.Samples[0].SeekPoints.size() != 2
+        || bank.Samples[0].SeekPoints[1].Frame > 96000 || bank.Samples[0].SeekPoints[1].Frame < 96000 - 1024
+        || !bank.Samples[1].SeekPoints.empty()
         || bank.Samples[0].Name != "vorbis_mono_sine"
         || !bank.Samples[0].Repeat || bank.Samples[0].Repeat->Begin != 1024
         || bank.Samples[0].Cues.size() != 1 || bank.Samples[0].Cues[0].Name != "mid") {
@@ -557,7 +560,7 @@ void checkVorbisFsb5WriterAndSeek() {
     // Verify VorbisSource::Seek using our generated Type-11 seek table matches linear decode!
     auto sampleCopy = std::make_shared<OpenFmod::Sound::Sample>(bank.Samples[0]);
     OpenFmod::Audio::VorbisSource src(sampleCopy, registry);
-    const std::uint64_t seekTarget = 9000;
+    const std::uint64_t seekTarget = 60000;
     src.Seek(seekTarget);
     std::vector<float> tail(512);
     if (src.Read(tail.data(), 512) != 512) throw std::runtime_error("VorbisSource seek read failed");

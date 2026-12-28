@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 namespace OpenFmod::Sound {
 struct SampleInput {
@@ -37,5 +38,11 @@ std::string WriteFsb5Float(const std::vector<SampleInput>& samples);
 // libvorbisenc-encoded audio packets, Type-11 setup CRC32 + seek table, and metadata.
 // `quality` is in [-10, 100] (default 30, matching FMOD Studio and SetupRegistry's first probe).
 std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality = 30);
+
+// Join encoded sections under an FSB5 v1 header with its hash. The names, or the
+// headers when there are none, are padded so that the data starts at a multiple of
+// 32 bytes: FMOD's runtime needs that.
+std::string JoinFsb5(CodecId codec, std::uint32_t dataVersion, std::size_t sampleCount,
+                     std::string headers, std::string names, std::string_view data);
 }
 #endif
