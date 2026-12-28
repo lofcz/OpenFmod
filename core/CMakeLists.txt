@@ -20,6 +20,9 @@ add_library(OpenFmod STATIC
     src/Bank/DocumentProperty.cpp
     src/Bank/DocumentSnapshots.cpp
     src/Bank/Effects.cpp
+    src/Bank/DocumentTransitions.cpp
+    src/Bank/DocumentNested.cpp
+    src/Bank/DocumentSpatial.cpp
     src/Bank/AudioTable.cpp
     src/Bank/DocumentValidation.cpp
     src/Bank/DocumentJson.cpp

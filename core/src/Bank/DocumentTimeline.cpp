@@ -165,7 +165,7 @@ std::optional<bool> DocumentEditor::isOneshot(const Guid& event) const {
 // several instruments, or one that spawns sounds as it goes. Later versions flag streams and
 // events that end by themselves as well.
 void DocumentEditor::refresh(const Guid& event) {
-    const auto instruments = eventInstruments(event);
+    auto instruments = eventInstruments(event);
     std::optional<bool> streaming = false;
     for (const auto& id : instruments) {
         const auto instrument = streams(id);
@@ -173,6 +173,13 @@ void DocumentEditor::refresh(const Guid& event) {
         if (!instrument) streaming.reset();
     }
     const auto oneshot = isOneshot(event);
+    // Snapshots make no sound that needs scheduling.
+    const auto isSnapshot = [&](const Guid& id) {
+        const auto* node = findInstrument(id);
+        const auto* nested = node && node->Form == "EVIT" ? find("EVTS", GuidAt(node->Require("EVIB").Data, 16)) : nullptr;
+        return nested && GuidAt(nested->Require("EVTB").Data, EventFields::Snapshot) != Guid{};
+    };
+    instruments.erase(std::remove_if(instruments.begin(), instruments.end(), isSnapshot), instruments.end());
     auto& body = require("EVTS", event).Require("EVTB");
     const auto previous = std::string(body.Data);
     const auto position = EventFields(previous, version).Flags;
@@ -187,6 +194,7 @@ void DocumentEditor::refresh(const Guid& event) {
         if (looksAhead) scheduling = std::max(scheduling, 1u);
     }
     auto flags = UnsignedAt(previous, position);
+    if (flags & 0x40u && isSpatial(event)) flags |= 0x20u;
     if (flags & 0x1000u) {
         if (streaming) flags = *streaming ? flags | 0x200u : flags & ~0x200u;
         if (oneshot) flags = *oneshot ? flags | 0x800u : flags & ~0x800u;
@@ -196,26 +204,26 @@ void DocumentEditor::refresh(const Guid& event) {
     set(body, std::move(updated));
     refreshUsers(event);
 }
+bool DocumentEditor::contains(const Guid& instrument, const Guid& object) const {
+    if (instrument == object) return true;
+    const auto* node = findInstrument(instrument);
+    if (!node) return false;
+    if (node->Form == "WAIT") return GuidAt(node->Require("WAIB").Data, 16) == object;
+    if (node->Form == "EVIT") return GuidAt(node->Require("EVIB").Data, 16) == object;
+    const auto* playlist = node->Find("PLST");
+    if (!playlist) return false;
+    const auto entries = ReadElements(playlist->Data, {8, playlist->Data.size()});
+    return std::any_of(entries.begin(), entries.end(), [&](const auto entry) { return contains(GuidAt(entry, 0), object); });
+}
 void DocumentEditor::refreshUsers(const Guid& object) {
     const auto* events = collection("EVTS");
     if (!events) return;
-    const auto contains = [&](const auto& self, const Guid& id) -> bool {
-        if (id == object) return true;
-        const auto* node = findInstrument(id);
-        if (!node) return false;
-        if (node->Form == "WAIT") return GuidAt(node->Require("WAIB").Data, 16) == object;
-        if (node->Form == "EVIT") return GuidAt(node->Require("EVIB").Data, 16) == object;
-        const auto* playlist = node->Find("PLST");
-        if (!playlist) return false;
-        const auto entries = ReadElements(playlist->Data, {8, playlist->Data.size()});
-        return std::any_of(entries.begin(), entries.end(), [&](const auto entry) { return self(self, GuidAt(entry, 0)); });
-    };
     std::vector<Guid> affected;
     for (const auto& child : events->Children) {
         if (child.Id == "LCNT") continue;
         const auto id = identity(child);
         const auto instruments = eventInstruments(id);
-        if (std::any_of(instruments.begin(), instruments.end(), [&](const auto& instrument) { return contains(contains, instrument); })) affected.push_back(id);
+        if (std::any_of(instruments.begin(), instruments.end(), [&](const auto& instrument) { return contains(instrument, object); })) affected.push_back(id);
     }
     for (const auto& id : affected) refresh(id);
 }
@@ -270,6 +278,15 @@ std::string DocumentEditor::encodeTrigger(const TriggerCondition& trigger) const
         AppendFloat(condition, range.Maximum);
         if (position) Append(condition, 0x30, 4);
     }
+    if (trigger.Stopping) {
+        const std::uint32_t state = *trigger.Stopping ? 3 : 0x103;
+        if (condition.empty()) Append(condition, state, 4);
+        else {
+            Append(condition, trigger.MatchesAny ? 0x1102 : 0x1002, 4);
+            Append(condition, state, 4);
+            Append(condition, 0x30, 4);
+        }
+    }
     std::string result;
     Append(result, condition.size(), 4);
     return result + condition;
@@ -283,6 +300,14 @@ std::uint32_t DocumentEditor::GetInstrumentLength(const Guid& id) const {
     } else if (node.Form == "SLNI") {
         const auto milliseconds = FloatAt(node.Require("SLNB").Data, 16);
         if (milliseconds > 0) length = static_cast<std::uint32_t>(std::min(std::lround(milliseconds * 48.0), static_cast<long>(unlimited)));
+    } else if (node.Form == "CMDI") {
+        length = 9600; // What FMOD Studio draws, though a command takes no time.
+    } else if (node.Form == "EVIT" && find("EVTS", GuidAt(node.Require("EVIB").Data, 16))) {
+        const auto& nested = timelineOf(GuidAt(node.Require("EVIB").Data, 16)).Require("TLNB").Data;
+        const TimelineFields ranges(nested);
+        for (const auto& range : {ranges.Triggered, ranges.TimeLocked}) for (const auto entry : ReadElements(nested, range)) {
+            length = std::max(length, endOf(UnsignedAt(entry, 16), UnsignedAt(entry, 20)));
+        }
     } else if (const auto* playlist = node.Find("PLST")) {
         for (const auto entry : ReadElements(playlist->Data, {8, playlist->Data.size()})) length = std::max(length, GetInstrumentLength(GuidAt(entry, 0)));
     } else throw FormatError("The length of a " + node.Form + " instrument is not known from its bank");
@@ -291,9 +316,18 @@ std::uint32_t DocumentEditor::GetInstrumentLength(const Guid& id) const {
     return length > offset ? length - offset : 0;
 }
 Guid DocumentEditor::AddInstrument(const Guid& event, const InstrumentSpec& spec) {
-    if (spec.Waves.empty()) throw FormatError("An instrument needs a wave");
-    std::uint32_t layout = 0;
-    for (const auto& choice : spec.Waves) layout = std::max(layout, channelLayout(choice.Wave));
+    Guid result{};
+    Apply([&] { result = addInstrument(event, spec); });
+    return result;
+}
+Guid DocumentEditor::addInstrument(const Guid& event, const InstrumentSpec& spec) {
+    const auto kinds = !spec.Waves.empty() + spec.Event.has_value() + spec.Command.has_value() + spec.Programmer.has_value();
+    if (kinds != 1) throw FormatError("An instrument needs one source: waves, an event, a command or a programmer");
+    if (spec.Parameter && spec.Transition) throw FormatError("An instrument stands on one timeline or sheet");
+    if (spec.Event) requireNestable(*spec.Event, event);
+    if (spec.Command) requireTarget(*spec.Command);
+    if (spec.Transition && requireTransition(event, *spec.Transition).Require("TRTL").Data.empty()) throw FormatError("The transition has no timeline");
+    const auto layout = sourceLayout(spec);
     const auto eventBody = std::string(require("EVTS", event).Require("EVTB").Data);
     const EventFields fields(eventBody, version);
     const auto timeline = GuidAt(eventBody, EventFields::Timeline);
@@ -314,7 +348,10 @@ Guid DocumentEditor::AddInstrument(const Guid& event, const InstrumentSpec& spec
     const auto owner = spec.Parameter ? Guid{} : timeline;
     const auto id = newGuid("instrument", spec.Id);
     if (spec.Waves.size() == 1) insert("WAIS", waveInstrument(id, spec.Waves.front().Wave, owner, track));
-    else {
+    else if (spec.Waves.empty()) {
+        auto [form, node] = sourceInstrument(id, spec, owner, track);
+        insert(form, std::move(node));
+    } else {
         std::vector<std::string> entries;
         for (const auto& choice : spec.Waves) {
             if (!(choice.Weight >= 0)) throw FormatError("Invalid playlist weight");
@@ -346,10 +383,20 @@ Guid DocumentEditor::AddInstrument(const Guid& event, const InstrumentSpec& spec
     } else {
         const auto length = spec.Length ? *spec.Length : GetInstrumentLength(id);
         if (!length) throw FormatError("An instrument needs a length");
+        const bool asynchronous = spec.Asynchronous || spec.Waves.empty();
+        if (spec.Transition && endOf(spec.Start, length) > UnsignedAt(requireTransition(event, *spec.Transition).Require("TRTL").Data, 0)) {
+            throw FormatError("The instrument ends after its transition timeline");
+        }
         endOf(spec.Start, length);
-        auto& body = timelineBody(event);
-        const TimelineFields ranges(body.Data);
-        const auto& range = spec.Asynchronous ? ranges.Triggered : ranges.TimeLocked;
+        auto& body = spec.Transition ? requireTransition(event, *spec.Transition).Require("TRTL") : timelineBody(event);
+        const auto range = [&] {
+            if (spec.Transition) {
+                const SequenceFields ranges(body.Data);
+                return asynchronous ? ranges.Triggered : ranges.TimeLocked;
+            }
+            const TimelineFields ranges(body.Data);
+            return asynchronous ? ranges.Triggered : ranges.TimeLocked;
+        }();
         auto entries = CopyElements(body.Data, range);
         entries.push_back(scheduleEntry(id, spec.Start, length));
         SortById(entries);
@@ -363,6 +410,7 @@ void DocumentEditor::RemoveInstrument(const Guid& event, const Guid& instrument)
     if (std::find(instruments.begin(), instruments.end(), instrument) == instruments.end()) {
         throw FormatError("The event has no instrument " + FormatGuid(instrument));
     }
+    const bool spatial = isSpatial(event);
     const auto without = [&](Node& record, const Range& range, bool scheduled) {
         auto entries = CopyElements(record.Data, range);
         const auto size = entries.size();
@@ -392,6 +440,7 @@ void DocumentEditor::RemoveInstrument(const Guid& event, const Guid& instrument)
     dropControllers(ids);
     if (const auto other = user(ids)) throw FormatError("Instrument " + FormatGuid(instrument) + " is still used by " + formOf(*other) + " entry " + FormatGuid(*other));
     erase(ids);
+    if (spatial) clearSpatial(event);
     refresh(event);
 }
 void DocumentEditor::ClearTimeline(const Guid& event) {
@@ -696,7 +745,7 @@ void DocumentEditor::SetLoopRegion(const Guid& event, const Guid& region, std::u
     for (auto& child : timelineOf(event).Require("LIST", "TRNS").Children) {
         if (!child.IsList()) continue;
         auto& record = child.Require("TRNB");
-        if (GuidAt(record.Data, TransitionFields::Destination) != region || !(UnsignedAt(record.Data, TransitionFields(record.Data).Flags) & 2u)) continue;
+        if (GuidAt(record.Data, TransitionFields::Destination) != region || !ClosesLoop(record.Data)) continue;
         set(record, WithUnsigned(WithUnsigned(record.Data, TransitionFields::Start, end), TransitionFields::End, end));
         found = true;
     }
@@ -708,30 +757,11 @@ void DocumentEditor::RemoveLoopRegion(const Guid& event, const Guid& region) {
     for (const auto& child : timelineOf(event).Require("LIST", "TRNS").Children) {
         if (!child.IsList()) continue;
         const auto& record = child.Require("TRNB").Data;
-        if (GuidAt(record, TransitionFields::Destination) == region && (UnsignedAt(record, TransitionFields(record).Flags) & 2u)) transition = GuidAt(record, 0);
+        if (GuidAt(record, TransitionFields::Destination) == region && ClosesLoop(record)) transition = GuidAt(record, 0);
     }
     if (!transition) throw FormatError("The event has no loop region " + FormatGuid(region));
     RemoveTransition(event, *transition);
     RemoveMarker(event, region);
-}
-void DocumentEditor::SetTransition(const Guid& event, const Guid& id, const TransitionChanges& changes) {
-    for (auto& child : timelineOf(event).Require("LIST", "TRNS").Children) {
-        if (!child.IsList()) continue;
-        auto& node = child.Require("TRNB");
-        if (GuidAt(node.Data, 0) != id) continue;
-        auto record = std::string(node.Data);
-        if (changes.Destination) record = WithGuid(record, TransitionFields::Destination, *changes.Destination);
-        if (changes.Start) record = WithUnsigned(record, TransitionFields::Start, *changes.Start);
-        if (changes.End) record = WithUnsigned(record, TransitionFields::End, *changes.End);
-        if (changes.Probability) {
-            if (!(*changes.Probability >= 0 && *changes.Probability <= 100)) throw FormatError("Probability must lie between 0 and 100 percent");
-            record = WithFloat(record, TransitionFields(record).Probability, *changes.Probability);
-        }
-        if (changes.Trigger) record = Replaced(record, TransitionFields(record).Condition, encodeTrigger(*changes.Trigger));
-        set(node, std::move(record));
-        return refresh(event);
-    }
-    throw FormatError("The event has no transition " + FormatGuid(id));
 }
 void DocumentEditor::RemoveTransition(const Guid& event, const Guid& id) {
     auto& transitions = timelineOf(event).Require("LIST", "TRNS");

@@ -197,10 +197,13 @@ bool DocumentEditor::soundsSpatial(const Guid& bus) const {
 void DocumentEditor::refreshSpatial(const Guid& bus, bool before) {
     const bool after = soundsSpatial(bus);
     if (after == before) return; // It may be spatial for a reason not known here.
-    auto& body = require("EVTS", *eventOf(bus)).Require("EVTB");
+    const auto event = *eventOf(bus);
+    if (!after) return clearSpatial(event);
+    auto& body = require("EVTS", event).Require("EVTB");
     const auto position = EventFields(body.Data, version).Flags;
     const auto flags = UnsignedAt(body.Data, position);
-    set(body, WithUnsigned(body.Data, position, after ? flags | spatialFlag : flags & ~spatialFlag));
+    set(body, WithUnsigned(body.Data, position, flags | spatialFlag));
+    refreshUsers(event);
 }
 std::optional<Guid> DocumentEditor::eventOf(const Guid& bus) const {
     if (const auto* events = collection("EVTS")) for (const auto& child : events->Children) {

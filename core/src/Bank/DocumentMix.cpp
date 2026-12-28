@@ -72,9 +72,14 @@ void DocumentEditor::insertEvent(const Guid& id, const Guid& snapshot, const Gui
     event.push_back(bank.MakeLeaf("EVTB", std::move(body)));
     event.push_back(Document::MakeList("PRPS"));
     insert("EVTS", Document::MakeList("EVNT", std::move(event)));
-    countEvents(1);
+    if (flags & 1u) countEvents(1);
 }
 Guid DocumentEditor::AddEvent(const EventSpec& spec) {
+    Guid result{};
+    Apply([&] { result = addEvent(spec); });
+    return result;
+}
+Guid DocumentEditor::addEvent(const EventSpec& spec) {
     if (spec.Output && *spec.Output != Guid{} && !find("GBSS", *spec.Output) && !find("MBSS", *spec.Output) && !find("RBSS", *spec.Output) && GetPath(*spec.Output).empty()) {
         throw FormatError("Unknown output bus: " + FormatGuid(*spec.Output));
     }
@@ -84,15 +89,16 @@ Guid DocumentEditor::AddEvent(const EventSpec& spec) {
     const auto master = newGuid(spec.Path);
     // Public, and the bits that say which of the others are meant to be read.
     // The later two are known from FEV 142 alone.
-    const std::uint32_t flags = Studio::Format{version}.HasPorts() ? 0x1441 : 0x41;
+    const std::uint32_t flags = (Studio::Format{version}.HasPorts() ? 0x1440 : 0x40) | (spec.Public ? 1 : 0);
 
     insertTimeline(timeline);
     std::uint32_t layout = 0;
-    if (spec.Instrument) for (const auto& choice : spec.Instrument->Waves) layout = std::max(layout, channelLayout(choice.Wave));
-    insert("IBSS", BusNode(bank, "IBUS", input, spec.Output.value_or(Guid{}), 3, true));
+    if (spec.Instrument) layout = sourceLayout(*spec.Instrument);
+    insert("IBSS", BusNode(bank, "IBUS", input, spec.Output.value_or(Guid{}), layout ? layout : 3, true));
     insert("MBSS", BusNode(bank, "MBUS", master, {}, layout ? layout : 3, false));
 
     insertEvent(id, {}, timeline, input, master, flags, 1, 20);
+    if (spec.Spatializer) AddSpatializer(id, *spec.Spatializer);
     SetEvent(id, spec.Settings);
     if (spec.Instrument) {
         auto instrument = *spec.Instrument;
@@ -120,7 +126,7 @@ void DocumentEditor::setPannerRange(const Guid& bus, std::optional<float> minimu
         if (FloatAt(record, effectParameter(record, 12)) > FloatAt(record, effectParameter(record, 13))) throw FormatError("Reversed attenuation range");
         set(parameters, std::move(record));
     }
-    if (always && !found) throw FormatError("The event has no panner to carry its distances");
+    if (always && !found) throw FormatError("The event has no spatializer to carry its distances");
 }
 void DocumentEditor::SetEvent(const Guid& id, const EventChanges& changes) {
     auto& node = require("EVTS", id).Require("EVTB");

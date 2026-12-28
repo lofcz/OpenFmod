@@ -496,8 +496,7 @@ void checkValidation() {
     const auto transition = model.Timelines.begin()->second.Transitions.front().Id;
     Bank::TransitionChanges changes;
     changes.Destination = Bank::ParseGuid("{11111111-2222-4333-8444-555555555555}");
-    editor.SetTransition(event, transition, changes);
-    requireRejected("Dangling transition saved", [&] { editor.Save(); });
+    requireRejected("Dangling transition accepted", [&] { editor.SetTransition(event, transition, changes); });
     static_cast<void>(marker);
 
     // Another bank may define what this one refers to, but not differently.

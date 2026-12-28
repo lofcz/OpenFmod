@@ -1,17 +1,22 @@
 #ifndef OPENFMOD_BANK_DOCUMENTEDITOR_HPP
 #define OPENFMOD_BANK_DOCUMENTEDITOR_HPP
+#include "OpenFmod/Audio/Spatial/Projection.hpp"
+#include "OpenFmod/Bank/AudioTable.hpp"
 #include "OpenFmod/Bank/Catalog.hpp"
 #include "OpenFmod/Bank/Document.hpp"
 #include "OpenFmod/Bank/Effects.hpp"
 #include "OpenFmod/Bank/Mixer.hpp"
 #include "OpenFmod/Bank/Sources.hpp"
 #include "OpenFmod/Studio/Modulation/Curve.hpp"
+#include "OpenFmod/Studio/Timeline/Timing/TempoGrid.hpp"
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 namespace OpenFmod::Bank {
 namespace Detail { struct PropertySetup; }
@@ -35,7 +40,8 @@ struct RangeCondition {
 };
 struct TriggerCondition {
     std::vector<RangeCondition> Ranges; // None: always.
-    bool MatchesAny = false; // One range suffices instead of all.
+    bool MatchesAny = false; // One condition suffices instead of all.
+    std::optional<bool> Stopping = std::nullopt; // Whether the event was told to stop.
 };
 struct InstrumentChanges {
     std::optional<float> VolumeDecibels;
@@ -54,7 +60,25 @@ struct PlaylistChanges {
     std::optional<std::uint32_t> PlayMode; // 0 in order, 1 random, 2 shuffled.
     std::optional<std::uint32_t> SelectionMode; // 0 keeps the first choice.
 };
+struct NestedParameter {
+    Guid Parameter{};
+    float Value{};
+};
+struct NestedEvent {
+    Guid Event{};
+    // Those the instrument sets. Where the event around it has the same
+    // parameter, that one drives the nested event instead.
+    std::vector<NestedParameter> Parameters;
+    float SnapshotIntensity = 100;
+};
+enum class CommandKind : std::uint32_t { StopEvents, CutEvents, SetParameter, AddToParameter, StartEvent };
+struct EventCommand {
+    CommandKind Kind = CommandKind::StartEvent;
+    Guid Target{}; // An event, or a parameter.
+    float Value{}; // For a parameter.
+};
 struct InstrumentSpec {
+    // One of these: waves, an event, a command or the name for a programmer.
     std::vector<WaveChoice> Waves; // One: a single instrument, more: a multi instrument.
     std::uint32_t Start{};
     std::optional<std::uint32_t> Length; // Unset: that of the longest sound.
@@ -65,6 +89,16 @@ struct InstrumentSpec {
     InstrumentChanges Settings;
     PlaylistChanges Playlist;
     std::optional<Guid> Id;
+    std::optional<NestedEvent> Event; // Always asynchronous, as are the next two.
+    std::optional<EventCommand> Command;
+    std::optional<std::string> Programmer;
+    std::optional<Guid> Transition; // On the timeline of this transition, where Start counts from its begin.
+};
+// A panner that follows the position of an event, at the end of its master track.
+struct SpatializerChanges {
+    std::optional<Audio::Rolloff> Attenuation; // Linear unless set. Not Custom, which needs the game.
+    std::optional<float> MinimumDistance; // 1 and 20 unless set.
+    std::optional<float> MaximumDistance;
 };
 struct EventChanges {
     std::optional<std::uint32_t> MaximumInstances;
@@ -82,6 +116,8 @@ struct EventSpec {
     bool Looped = false; // Loops the instrument in a loop region over it.
     EventChanges Settings;
     std::optional<Guid> Id;
+    std::optional<SpatializerChanges> Spatializer; // Makes the event 3D.
+    bool Public = true; // Else only other events can play it.
 };
 struct BusChanges {
     std::optional<float> VolumeDecibels;
@@ -105,12 +141,37 @@ struct TransitionChanges {
     std::optional<Guid> Destination;
     std::optional<float> Probability;
     std::optional<TriggerCondition> Trigger;
+    std::optional<Studio::QuantizationMode> Quantization;
+    std::optional<std::uint32_t> QuantizationInterval; // Bars or eighth notes.
+    std::optional<bool> Relative; // Keeps the distance from the start of the region.
+    std::optional<bool> Inverted; // Counts that distance back from the end.
+    std::optional<std::size_t> Order; // Among the transitions of the event. Of several at one position the first wins.
+};
+struct TransitionSpec {
+    std::uint32_t Start{};
+    std::optional<std::uint32_t> End; // Unset: a transition marker at the start.
+    Guid Destination{}; // A marker. One with a length is a destination region.
+    bool Magnet = false; // Leads to its destination from anywhere outside of it.
+    TransitionChanges Settings;
+    std::optional<Guid> Id;
 };
 struct AutomationPoint {
     float Position{}; // Ticks on the timeline, else the parameter's value.
     float Value{}; // As the property has it: decibels, semitones, percent, 0 to 1 for a fade.
     float Tension{};
     Studio::Interpolation Type{};
+};
+struct TransitionFade {
+    Guid Track{};
+    std::vector<AutomationPoint> Points; // 0 to 1, over the ticks of the transition timeline.
+};
+// What plays between leaving the source and arriving at the destination.
+struct TransitionTimeline {
+    std::uint32_t Length{};
+    std::uint32_t SourceLength{}; // The source plays on for so long.
+    std::uint32_t DestinationLength{}; // The destination starts so long before the end.
+    std::vector<TransitionFade> SourceFades;
+    std::vector<TransitionFade> DestinationFades;
 };
 enum class AutomatedProperty : std::uint32_t { Volume = 0, Pitch = 1, Fade = 4, StartOffset = 11 };
 class DocumentEditor {
@@ -143,11 +204,16 @@ public:
     void ClearTimeline(const Guid& event);
     void SetEvent(const Guid& event, const EventChanges& changes);
     void SetEventOutput(const Guid& event, const Guid& bus);
+    void AddSpatializer(const Guid& event, const SpatializerChanges& changes = {});
+    void SetSpatializer(const Guid& event, const SpatializerChanges& changes);
+    void RemoveSpatializer(const Guid& event);
 
     Guid AddInstrument(const Guid& event, const InstrumentSpec& spec);
     void RemoveInstrument(const Guid& event, const Guid& instrument);
     void SetInstrument(const Guid& instrument, const InstrumentChanges& changes);
     void SetInstrumentWave(const Guid& instrument, const Guid& wave);
+    void SetNestedEvent(const Guid& instrument, const NestedEvent& source);
+    void SetCommand(const Guid& instrument, const EventCommand& command);
     void MoveInstrument(const Guid& event, const Guid& instrument, std::uint32_t start);
     // Ripple moves what follows the old end, loop regions around it included.
     void ResizeInstrument(const Guid& event, const Guid& instrument, std::uint32_t length, bool ripple = false);
@@ -167,6 +233,15 @@ public:
     void RemoveLoopRegion(const Guid& event, const Guid& region);
     void SetTransition(const Guid& event, const Guid& transition, const TransitionChanges& changes);
     void RemoveTransition(const Guid& event, const Guid& transition);
+    Guid AddTransition(const Guid& event, const TransitionSpec& spec);
+    // Instruments on the transition timeline stay when it changes.
+    void SetTransitionTimeline(const Guid& event, const Guid& transition, const TransitionTimeline& timeline);
+    void RemoveTransitionTimeline(const Guid& event, const Guid& transition);
+    std::optional<TransitionTimeline> GetTransitionTimeline(const Guid& event, const Guid& transition) const;
+    // Holds the timeline while its condition is met, until a key off.
+    void AddSustainPoint(const Guid& event, std::uint32_t position, const TriggerCondition& trigger = {});
+    void SetSustainPoint(const Guid& event, std::uint32_t position, std::optional<std::uint32_t> newPosition, const std::optional<TriggerCondition>& trigger);
+    void RemoveSustainPoint(const Guid& event, std::uint32_t position);
     Guid AddTempoMarker(const Guid& event, std::uint32_t position, float beatsPerMinute, std::uint32_t numerator = 4, std::uint32_t denominator = 4);
     void SetTempoMarker(const Guid& event, const Guid& marker, std::optional<std::uint32_t> position, std::optional<float> beatsPerMinute, std::optional<std::uint32_t> numerator, std::optional<std::uint32_t> denominator);
     void RemoveTempoMarker(const Guid& event, const Guid& marker);
@@ -230,6 +305,14 @@ public:
     void SetModulator(const Guid& modulator, const ModulatorSettings& settings);
     void RemoveModulator(const Guid& modulator);
 
+    // Sounds that programmer instruments find by key. All of a bank's keys
+    // lead into one of its sound banks.
+    AudioTable GetAudioTable() const;
+    void SetAudioKey(std::string_view key, std::uint32_t soundBank, std::uint32_t sample); // Adds or changes.
+    void SetAudioKey(std::uint64_t key, std::uint32_t soundBank, std::uint32_t sample);
+    void RemoveAudioKey(std::string_view key);
+    void RemoveAudioKey(std::uint64_t key);
+
     void SetPath(const Guid& id, const std::string& path); // Adds or renames.
     void RemovePath(const Guid& id);
 
@@ -289,6 +372,23 @@ private:
     std::optional<bool> instrumentOneshot(const Guid& id) const;
     std::optional<bool> streams(const Guid& instrument) const;
     void countEvents(int change);
+    // Whether a spatializer or a nested event places the event in space.
+    bool isSpatial(const Guid& event) const;
+    void clearSpatial(const Guid& event); // After something of the kind went.
+    Node* spatializer(const Guid& event);
+    const Node* spatializer(const Guid& event) const;
+    Node* findTransition(const Guid& event, const Guid& transition); // Or the loop region that it closes.
+    Node& requireTransition(const Guid& event, const Guid& transition);
+    const Node& requireTransition(const Guid& event, const Guid& transition) const;
+    void setEventLayout(const Guid& event, std::uint32_t layout);
+    Guid addEvent(const EventSpec& spec);
+    Guid addInstrument(const Guid& event, const InstrumentSpec& spec);
+    bool contains(const Guid& instrument, const Guid& object) const; // A wave, an event or an instrument.
+    void requireNestable(const NestedEvent& source, const std::optional<Guid>& parent) const;
+    void requireTarget(const EventCommand& command) const;
+    std::string encodeNested(const NestedEvent& source) const;
+    std::uint32_t sourceLayout(const InstrumentSpec& spec) const;
+    std::pair<std::string, Node> sourceInstrument(const Guid& id, const InstrumentSpec& spec, const Guid& owner, const Guid& bus);
 
     Node instrumentSettings(const Guid& owner, const Guid& bus, std::uint32_t channelLayout);
     Node waveInstrument(const Guid& id, const Guid& wave, const Guid& owner, const Guid& bus);
