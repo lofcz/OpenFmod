@@ -28,8 +28,9 @@ TransitionSequence ReadTransitionSequence(std::string_view bytes) {
     TransitionSequence result;
     result.Duration = static_cast<std::uint32_t>(reader.Unsigned(4));
     result.Curves = readBindings(reader);
-    result.Triggered = ReadSchedule(reader);
+    // The other way round than on the timeline of an event.
     result.TimeLocked = ReadSchedule(reader);
+    result.Triggered = ReadSchedule(reader);
     result.SourceOffset = static_cast<std::uint32_t>(reader.Unsigned(4));
     result.DestinationOffset = static_cast<std::uint32_t>(reader.Unsigned(4));
     result.SourceFades = readBindings(reader);

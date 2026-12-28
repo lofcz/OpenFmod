@@ -19,6 +19,7 @@ private:
     std::shared_ptr<IEventVoice> child;
     std::map<std::uint32_t, float> previous;
     bool snapshot{};
+    bool oneshot{}; // Whether the event ends by itself.
     bool started{};
     bool releasing{};
     bool fading{};

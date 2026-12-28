@@ -14,9 +14,12 @@ void CheckTimelineSchedule() {
     if (actions.size() != 2 || actions[0].Offset != 0 || actions[1].Offset != 5
         || !actions[0].Activate || !actions[1].Activate) throw std::runtime_error("Timeline seek did not distinguish locked and triggered sound offsets");
     actions = schedule.Process({10, {{{20, 1, TimelineRole::Main, false}}}, 1});
-    if (!actions.empty()) throw std::runtime_error("Sustain restarted an active instrument");
+    // Measured with FMOD 2.01 and 2.02: a held timeline silences time locked
+    // instruments, which go on from where they were.
+    if (actions.size() != 1 || actions[0].Activate || actions[0].Delay != 0 || !actions[0].Trigger.TimeLocked) throw std::runtime_error("Sustain did not silence only the time locked instrument");
     actions = schedule.Process({10, {{{20, 1, TimelineRole::Main, true}}}, 1});
-    if (actions.size() != 1 || actions[0].Activate || actions[0].Delay != 10 || !actions[0].Trigger.TimeLocked) throw std::runtime_error("Instrument end was not scheduled on its exact boundary");
+    if (actions.size() != 2 || !actions[0].Activate || actions[0].Delay != 0 || actions[0].Offset != 10 || !actions[0].Trigger.TimeLocked) throw std::runtime_error("Time locked instrument did not go on after a sustain");
+    if (actions[1].Activate || actions[1].Delay != 10 || !actions[1].Trigger.TimeLocked) throw std::runtime_error("Instrument end was not scheduled on its exact boundary");
     // The timeline might have jumped from the end of the region, so the
     // asynchronous instrument ends with the next span, at the same tick.
     actions = schedule.Process({10, {{{30, 1, TimelineRole::Main, true}}}, 1});

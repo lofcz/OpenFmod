@@ -15,7 +15,10 @@ void TimelineSchedule::schedule(const TimelineSpan& span, const TimelineCursor& 
         const auto finish = TimelineEnd(entry.Start, entry.Duration);
         const TimelineTrigger key{cursor.Generation, index, timeLocked};
         const bool starts = cursor.Advancing && cursor.Position <= entry.Start && entry.Start < end;
-        const bool overlaps = entering && entry.Start <= cursor.Position && cursor.Position < finish;
+        // While a sustain point holds the timeline, time locked instruments are
+        // silent. They go on from the same place afterwards.
+        const bool holds = timeLocked && !cursor.Advancing;
+        const bool overlaps = (entering || (timeLocked && held)) && !holds && entry.Start <= cursor.Position && cursor.Position < finish;
         auto found = active.find(key);
         if ((starts || overlaps) && found == active.end()) {
             const auto position = std::max(cursor.Position, entry.Start);
@@ -28,11 +31,11 @@ void TimelineSchedule::schedule(const TimelineSpan& span, const TimelineCursor& 
             // A span may end where the timeline jumps. What the jump does with an
             // instrument whose region ends there shows only in the next span.
             const bool undecided = !timeLocked && finish == end && finish != cursor.Position;
-            const bool ended = cursor.Advancing ? (cursor.Position <= finish && finish <= end && !undecided) : (cursor.Position == finish);
+            const bool ended = cursor.Advancing ? (cursor.Position <= finish && finish <= end && !undecided) : (holds || cursor.Position == finish);
             if (ended) {
                 auto action = found->second;
                 action.Activate = false;
-                action.Delay = finish - cursor.Position;
+                action.Delay = holds ? 0 : finish - cursor.Position;
                 actions.push_back(action);
                 active.erase(found);
             }
@@ -100,6 +103,7 @@ void TimelineSchedule::Process(const TimelineSpan& span, std::vector<TimelineAct
         schedule(span, cursor, triggered, false, actions);
         schedule(span, cursor, locked, true, actions);
     }
+    held = !span.Cursors[0].Advancing;
     positionCount = span.Count;
     for (std::size_t i = 0; i < span.Count; ++i) {
         const auto& cursor = span.Cursors[i];
@@ -118,6 +122,7 @@ std::vector<TimelineAction> TimelineSchedule::Clear() {
         static_cast<void>(key);
     }
     active.clear();
+    held = false;
     positionCount = 0;
     return result;
 }

@@ -29,6 +29,7 @@ public:
     void SetStopping(bool value);
     std::uint32_t GetPosition() const;
     bool IsSustaining() const;
+    bool IsTransitioning() const; // On a transition timeline.
 private:
     struct SequenceState {
         const Transition* Model{};

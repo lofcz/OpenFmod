@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Playback/Control/Nested.hpp"
+#include "OpenFmod/Studio/Event/Inspection.hpp"
 #include <cmath>
 #include <limits>
 namespace OpenFmod::Studio {
@@ -7,6 +8,7 @@ NestedPlayback::NestedPlayback(const Library& library, const Bank::Guid& instrum
     const auto* definition = std::get_if<EventInstrument>(&model->Definition.Source);
     if (!definition || !factory) throw FormatError("Nested playback requires an event instrument and event factory");
     snapshot = library.Require<PropertyModel<Event>>(definition->Event).Definition.Snapshot != Bank::Guid{};
+    oneshot = IsEventOneshot(library, definition->Event);
     child = factory(definition->Event);
     if (!child) throw FormatError("Event factory returned an empty voice");
 }
@@ -22,9 +24,6 @@ void NestedPlayback::apply(const AutomationInput& input, float gain, float pitch
     }
     for (const auto& parameter : definition.Parameters) {
         const auto value = controls.Get(parameter.PropertyId);
-        // FLT_MAX marks an unset override. Keep the child's own default if
-        // there is no corresponding parameter in the parent event.
-        if (value == std::numeric_limits<float>::max()) continue;
         const auto found = previous.find(parameter.PropertyId);
         if (found == previous.end() || found->second != value) {
             child->SetParameter(parameter.Parameter, value);
@@ -71,6 +70,7 @@ NestedPlayback::~NestedPlayback() { if (started && child->IsPlaying()) child->St
 void NestedPlayback::End(bool cutOff, double milliseconds) {
     if (!started || !std::isfinite(milliseconds) || milliseconds < lastUpdate) throw FormatError("Invalid nested event end time");
     if (controls.HasEnvelope()) Stop(false, milliseconds);
-    else child->End(cutOff || (model->Settings.Flags & 1));
+    // An event that ends by itself may outlive its instrument, others stop.
+    else child->End(cutOff || !oneshot || (model->Settings.Flags & 1));
 }
 }

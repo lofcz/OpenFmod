@@ -71,8 +71,10 @@ InstrumentFrame EventState::instrumentFrame(const TimelineTrigger& trigger, cons
     frame.Input.ControllerBlends = [this, cursor = &cursor](const auto& id) { return controllerBlend(id, *cursor); };
     if (cursor.Sequence) frame.Input.Revision = 0;
     if (!cursor.Sequence || (cursor.Role != TimelineRole::Source && cursor.Role != TimelineRole::Destination)) return frame;
+    // A fade belongs to a track and holds for all instruments on it.
+    const auto& track = Context->Resources.Require<Instrument>(instrument).Settings.Routing.Bus;
     const auto& fades = cursor.Role == TimelineRole::Source ? cursor.Sequence->SourceFades : cursor.Sequence->DestinationFades;
-    for (const auto& fade : fades) if (fade.Target == instrument) {
+    for (const auto& fade : fades) if (fade.Target == track) {
         frame.Gain = Context->Resources.Require<Curve>(fade.Curve).EvaluateTick(cursor.SequencePosition);
         if (cursor.Sequence->FadeMapping != Bank::Guid{}) frame.Gain = Context->Resources.Require<Mapping>(cursor.Sequence->FadeMapping).Transform(frame.Gain);
         if (!std::isfinite(frame.Gain) || frame.Gain < 0) throw FormatError("Invalid transition fade gain");

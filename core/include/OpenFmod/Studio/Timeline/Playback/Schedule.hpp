@@ -33,6 +33,7 @@ private:
     std::map<TimelineTrigger, TimelineAction> active;
     std::array<std::pair<std::uint64_t, std::uint32_t>, TimelineSpan{}.Cursors.size()> positions{};
     std::size_t positionCount{};
+    bool held{}; // By a sustain point, in the last span.
 };
 }
 #endif

@@ -28,7 +28,6 @@ void EventState::advance(std::uint64_t tick, std::uint32_t ticks, std::uint64_t 
         if (plans.size() > 1) count = static_cast<std::uint32_t>(std::clamp(std::ceil((static_cast<double>(plans[1].From) - now) * timelineRate), 1.0, static_cast<double>(ticks)));
         Transport->Advance(count, parameter, [this] { return Context->Random(); }, [this, &tick, released](const auto& span) {
             spans.push_back({tick, span});
-            plannedTransitioning = span.Sequence != nullptr && span.SequencePosition + span.Duration < span.Sequence->Duration;
             if (!released) {
                 Schedule->Process(span, scheduledActions);
                 for (const auto& action : scheduledActions) actions.push_back({tick + action.Delay, action});
@@ -89,6 +88,7 @@ void EventState::Prepare(std::uint32_t ticks) {
     const auto advanceClock = clock + static_cast<std::uint64_t>(std::floor(static_cast<double>(already) / timelineRate));
     advance(startTick, advanceTicks, advanceClock, released);
     plannedPosition = Transport->GetPosition();
+    plannedTransitioning = Transport->IsTransitioning();
     plannedUntil = target;
 }
 bool EventState::TryRest(std::uint64_t until) {
