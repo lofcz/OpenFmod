@@ -1,6 +1,7 @@
 #include "OpenFmod/Bank/Builder.hpp"
 #include "OpenFmod/Bank/Container.hpp"
 #include "OpenFmod/Bank/DocumentEditor.hpp"
+#include "OpenFmod/Bank/DocumentJson.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
@@ -467,6 +468,31 @@ void checkValidation() {
     requireRejected("Conflicting banks saved", [&] { base.Save({different}); });
     requireRejected("Unsupported version accepted", [&] { DocumentEditor(Bank::Document(makeBank(144))); });
 }
+void checkJson() {
+    auto editor = open(makeBanks(142));
+    const auto ids = Bank::ApplyOperations(editor, R"([
+        {"op": "add-event", "as": "e", "path": "event:/Json", "output": "bus:/", "max_instances": 4,
+         "instrument": {"wave": {"sample": "short"}, "volume_db": -6}},
+        {"op": "add-instrument", "as": "i", "event": "$e", "waves": [{"bank": 0, "sample": 1}, {"wave": {"sample": 2}, "weight": 2}], "start_seconds": 0.1, "play_mode": 0},
+        {"op": "add-parameter", "as": "p", "event": "event:/Json", "name": "x", "max": 2},
+        {"op": "set-instrument", "instrument": "$i", "condition": [{"parameter": "$p", "min": 0, "max": 1}]},
+        {"op": "set-bus", "bus": "$e.track", "volume_db": -1},
+        {"op": "set-bus", "bus": "$e.master", "volume_db": -2},
+        {"op": "set-instrument", "instrument": "$i", "probability": 100},
+        {"op": "clone-event", "event": "$e", "path": "event:/Json \u00e9"}
+    ])");
+    require(std::count(ids.begin(), ids.end(), '{') == 4 && ids.find("null") != std::string::npos, "Operation results lost");
+    const auto banks = save(editor);
+    require(length(render(banks, "event:/Json \xc3\xa9", 24000)) == 14400, "JSON operations not applied");
+    const auto json = Bank::ExportProject(banks.Bank, banks.Strings);
+    for (const auto* part : {"\"path\":\"event:/Json\"", "\"kind\":\"multi\"", "\"output\":\"bus:/\"", "\"volume_db\":-6", "\"start\":4800"}) {
+        require(json.find(part) != std::string::npos, std::string("Export lacks ") + part);
+    }
+    for (const auto* wrong : {"{}", "[{\"op\": \"nothing\"}]", "[{\"op\": \"remove-event\", \"event\": \"event:/None\"}]", "[{\"op\": \"remove-event\", \"event\": \"event:/Json\", \"more\": 1}]",
+        "[1", "[{\"op\": \"set-event\", \"event\": \"event:/Json\", \"max_instances\": 1.5}]"}) {
+        requireRejected(std::string("Accepted ") + wrong, [&] { auto copy = editor; Bank::ApplyOperations(copy, wrong); });
+    }
+}
 // What FMOD insists on in a bank that was written from nothing.
 void checkShape(std::uint32_t version) {
     Bank::SimpleBankOptions options;
@@ -515,4 +541,5 @@ void CheckBankDocument() {
     }
     checkSeveralSounds();
     checkValidation();
+    checkJson();
 }

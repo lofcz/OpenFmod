@@ -13,6 +13,7 @@ add_library(OpenFmod STATIC
     src/Bank/DocumentTimeline.cpp
     src/Bank/DocumentMix.cpp
     src/Bank/DocumentValidation.cpp
+    src/Bank/DocumentJson.cpp
     src/Sound/Bank.cpp
     src/Sound/Metadata.cpp
     src/Sound/Decode.cpp

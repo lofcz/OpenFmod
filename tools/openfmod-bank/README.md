@@ -15,7 +15,7 @@ Binary output: `build/tools/openfmod-bank`
 
 ---
 
-## CLI Reference (All 7 Subcommands)
+## CLI Reference (All 10 Subcommands)
 
 ### 1. `inspect`
 Inspects a `.bank`, `.strings.bank`, or raw `.fsb` (`FSB5`) file and dumps its RIFF/`FEV ` chunk tree, catalog (`GUID -> path`), events, buses, parameters, waves, and FSB5 sub-sound metadata as JSON.
@@ -105,6 +105,63 @@ openfmod-bank render \
   [--seed 1] [--mix-block 0] [--rate 48000] [--format pcm16|float]
 ```
 
+### 8. `export-project`
+Writes everything a bank says about its events (timeline, instruments, playlists, markers, loop regions, transitions, tempo, parameter sheets, automation), buses, parameters, waves and paths as JSON, with the GUIDs that edits refer to.
+
+```bash
+openfmod-bank export-project <input.bank> [--strings <input.strings.bank>]
+```
+
+### 9. `edit-bank`
+Applies a JSON array of operations to a bank of FEV 134 to 143 and, when paths change, to its strings bank. Records change only where an operation applies; everything else, unknown chunks included, stays byte for byte. The result is read back and checked, and nothing is written when a reference would dangle. `--with` names banks that are loaded beside it: they may resolve references, and they must agree on objects that both contain.
+
+```bash
+openfmod-bank edit-bank Sounds.bank operations.json Sounds.new.bank \
+  --strings Master.strings.bank --strings-out Master.new.strings.bank --with Master.bank
+```
+
+```json
+[
+  {"op": "clone-event", "as": "e", "event": "event:/SFX/Door", "path": "event:/Mod/Door"},
+  {"op": "set-instrument-wave", "event": "$e", "instrument": "$e.instrument", "wave": {"sample": "door_long"}, "ripple": true},
+  {"op": "set-bus", "bus": "$e.track", "volume_db": -3},
+  {"op": "add-parameter", "as": "p", "event": "$e", "name": "Distance", "max": 10},
+  {"op": "add-automation", "event": "$e", "target": "$e.track", "property": "volume", "parameter": "$p",
+   "points": [{"position": 0, "value": 0}, {"position": 10, "value": -20}]}
+]
+```
+
+Objects are named by path, by GUID in braces, or as `$name` after an earlier operation with `"as": "name"`; `$name.track`, `$name.master` and `$name.instrument` are parts of an event. Times are ticks (48000 a second) or seconds with the suffix `_seconds`. A wave is a GUID, `{"bank": 0, "sample": 3}` or `{"sample": "name"}`. Unknown members are errors.
+
+| Operations | Members besides the object |
+|---|---|
+| `add-wave`, `set-wave`, `remove-wave` | `bank`, `sample`, `mode` (compressed, decoded, streaming) |
+| `add-event` | `path`, `output`, `looped`, `instrument` (as in `add-instrument`), and those of `set-event` |
+| `clone-event`, `remove-event`, `clear-timeline` | `path` for a clone |
+| `set-event` | `output`, `max_instances`, `stealing`, `priority`, `cooldown_seconds`, `doppler_percent`, `min_distance`, `max_distance` |
+| `set-path`, `remove-path` | `target`, `path` |
+| `add-instrument` | `wave` or `waves` (with `weight`), `start`, `length`, `async`, `parameter` (its sheet), `track`, `new_track`, and those of `set-instrument` and `set-playlist` |
+| `set-instrument` | `volume_db`, `pitch_semitones`, `loop_count`, `probability`, `min_delay_ms`, `max_delay_ms`, `max_instances`, `stealing`, `source_offset`, `start_offset_percent`, `condition` (`parameter`, `min`, `max`, `exclude_max`, `inverted`), `match_any` |
+| `set-instrument-wave` | `wave`; with `event` the region takes the length of the sound, with `ripple` later content follows |
+| `move-instrument`, `resize-instrument`, `remove-instrument` | `start`; `length` (default: that of the sound), `ripple` |
+| `add-playlist-entry`, `remove-playlist-entry`, `set-playlist-entry`, `set-playlist` | `wave`, `weight`, `index`; `play_mode` (0 in order, 1 random, 2 shuffled), `selection_mode` |
+| `add-marker`, `set-marker`, `remove-marker` | `name`, `position`, `length` |
+| `add-loop-region`, `loop-instrument`, `set-loop-region`, `remove-loop-region` | `start`, `length`, `region` |
+| `set-transition`, `remove-transition` | `start`, `end`, `destination`, `probability`, `condition` |
+| `add-tempo-marker`, `set-tempo-marker`, `remove-tempo-marker` | `position`, `bpm`, `numerator`, `denominator` |
+| `set-bus` | `volume_db`, `pitch_semitones`, `max_instances`, `stealing`, `parent` |
+| `add-parameter`, `attach-parameter`, `set-parameter`, `remove-parameter` | `name`, `min`, `max`, `default`, `seek_speed`, `descending_seek_speed` (up to FEV 142), `labels` (from FEV 139) |
+| `add-automation`, `set-automation`, `remove-automation` | `target`, `property` (volume, pitch, fade, start_offset), `parameter` (else the timeline), `points` (`position`, `value` in dB, semitones, percent or 0 to 1, `tension`, `interpolation`) |
+
+### 10. `add-event`
+Adds an event that plays a sample of the bank. `--like` clones an event first, with its mix, limits and distances, and replaces what is on its timeline.
+
+```bash
+openfmod-bank add-event <input.bank> <output.bank> --path event:/Mod/Horn --sample horn_01 \
+  [--output bus:/SFX] [--like event:/SFX/Bell] [--looped] [--volume -3] \
+  --strings Master.strings.bank --strings-out Master.new.strings.bank [--with <other.bank> ...]
+```
+
 ---
 
 ## C++ SDK APIs (MIT Licensed)
@@ -116,5 +173,8 @@ openfmod-bank render \
 | `OpenFmod/Sound/Writer.hpp` | `Sound::WriteFsb5Pcm16`, `Sound::WriteFsb5Float`, `Sound::WriteFsb5Vorbis` | Encode valid FSB5 v1 banks (with metadata, names, Vorbis Type-11 CRC32 + seek tables) |
 | `OpenFmod/Bank/Catalog.hpp` | `Bank::WriteCatalog`, `Bank::WriteStringsBank` | Compile `(Guid, Path)` tables into `STDT` Radix Trie payloads and `.strings.bank` files |
 | `OpenFmod/Bank/Patcher.hpp` | `Bank::PatchBankSnd` | In-place `SND `/`SNDH` FSB5 sub-bank replacement in existing `.bank` files |
-| `OpenFmod/Bank/Builder.hpp` | `Bank::WriteSimpleBank` | Build standalone playable FEV v139–v143 `.bank` files from scratch |
+| `OpenFmod/Bank/Builder.hpp` | `Bank::WriteSimpleBank` | Build standalone playable FEV v134–v143 `.bank` files from scratch, in the shape that FMOD itself loads |
+| `OpenFmod/Bank/Document.hpp` | `Bank::Document` | A bank as an editable chunk tree that keeps every byte it is not asked to change |
+| `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, buses, parameters, automation, waves and paths, checked on saving |
+| `OpenFmod/Bank/DocumentJson.hpp` | `Bank::ExportProject`, `Bank::ApplyOperations` | The same as JSON |
 | `OpenFmod/Bank/Inspector.hpp` | `Bank::FormatGuid`, `Bank::ParseGuid`, `Bank::InspectBank` | Mixed-endian FMOD GUID conversion & structured JSON inspection |

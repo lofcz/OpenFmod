@@ -1,6 +1,8 @@
 #include "OpenFmod/Bank/Builder.hpp"
 #include "OpenFmod/Bank/Catalog.hpp"
 #include "OpenFmod/Bank/Container.hpp"
+#include "OpenFmod/Bank/DocumentEditor.hpp"
+#include "OpenFmod/Bank/DocumentJson.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Bank/Patcher.hpp"
 #include "OpenFmod/Bank/Sources.hpp"
@@ -545,6 +547,9 @@ void printUsage() {
         << "  openfmod-bank pack-strings <input.json> <output.strings.bank> [--version 140] [--bank-guid {guid}]\n"
         << "  openfmod-bank pack-bank <manifest.json> <output.bank> [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}]\n"
         << "  openfmod-bank patch-bank <input.bank> <bank_index> <replacement.fsb> <output.bank>\n"
+        << "  openfmod-bank export-project <input.bank> [--strings <input.strings.bank>]\n"
+        << "  openfmod-bank edit-bank <input.bank> <operations.json> <output.bank> [--strings <input.strings.bank>] [--strings-out <output.strings.bank>] [--with <other.bank> ...]\n"
+        << "  openfmod-bank add-event <input.bank> <output.bank> --path <event:/...> --sample <name|index|bank:index> [--output <bus:/...|{guid}>] [--like <event:/...|{guid}>] [--looped] [--volume <dB>] [--strings ... --strings-out ...] [--with <other.bank> ...]\n"
         << "  openfmod-bank render --bank <b1.bank> [--bank <b2.bank> ...] --event <event:/...|{guid}> --out <out.wav> [--duration 3.0] [--param name=value ...] [--seed 1] [--mix-block 0] [--rate 48000] [--format pcm16|float]\n";
 }
 
@@ -1480,6 +1485,145 @@ int cmdRender(int argc, char** argv) {
     std::cout << out.str();
     return 0;
 }
+
+// The files around a bank edit, shared by edit-bank and add-event.
+struct BankEditFiles {
+    fs::path Input;
+    fs::path Output;
+    fs::path Strings;
+    fs::path StringsOutput;
+    std::vector<fs::path> Others;
+
+    bool Accept(std::string_view arg, int argc, char** argv, int& i) {
+        if (arg == "--strings") Strings = utf8Path(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--strings-out") StringsOutput = utf8Path(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--with") Others.push_back(utf8Path(requireOptionValue(argc, argv, i, arg)));
+        else return false;
+        return true;
+    }
+};
+
+int applyBankEdit(const BankEditFiles& files, std::string_view operations) {
+    if (files.Strings.empty() && !files.StringsOutput.empty()) {
+        throw std::runtime_error("--strings-out needs --strings");
+    }
+    std::optional<OpenFmod::Bank::Document> strings;
+    if (!files.Strings.empty()) strings.emplace(readFile(files.Strings));
+    OpenFmod::Bank::DocumentEditor editor(OpenFmod::Bank::Document(readFile(files.Input)), std::move(strings));
+    const std::string results = OpenFmod::Bank::ApplyOperations(editor, operations);
+
+    std::vector<std::string> others;
+    for (const auto& path : files.Others) others.push_back(readFile(path));
+    const std::string bank = editor.Save(std::vector<std::string_view>(others.begin(), others.end()));
+    if (editor.HasStrings() && editor.HasChangedPaths() && files.StringsOutput.empty()) {
+        throw std::runtime_error("The edit changes paths: give --strings-out");
+    }
+    const std::string names = files.StringsOutput.empty() ? std::string{} : editor.SaveStrings();
+    writeFile(files.Output, bank);
+    if (!files.StringsOutput.empty()) writeFile(files.StringsOutput, names);
+    std::cout << "{\"output\":" << jsonEscape(pathToUtf8(files.Output))
+        << ",\"bytes\":" << bank.size()
+        << ",\"results\":" << results << "}\n";
+    return 0;
+}
+
+int cmdExportProject(int argc, char** argv) {
+    fs::path input;
+    fs::path strings;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--strings") strings = utf8Path(requireOptionValue(argc, argv, i, arg));
+        else if (input.empty()) input = utf8Path(arg);
+        else throw std::runtime_error("Unknown export-project option: " + std::string(arg));
+    }
+    if (input.empty()) {
+        printUsage();
+        return 2;
+    }
+    const std::string bank = readFile(input);
+    const std::string names = strings.empty() ? std::string{} : readFile(strings);
+    std::cout << OpenFmod::Bank::ExportProject(bank, names) << '\n';
+    return 0;
+}
+
+int cmdEditBank(int argc, char** argv) {
+    BankEditFiles files;
+    std::vector<fs::path> paths;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (files.Accept(arg, argc, argv, i)) continue;
+        if (arg.substr(0, 2) == "--") throw std::runtime_error("Unknown edit-bank option: " + std::string(arg));
+        paths.push_back(utf8Path(arg));
+    }
+    if (paths.size() != 3) {
+        printUsage();
+        return 2;
+    }
+    files.Input = paths[0];
+    files.Output = paths[2];
+    return applyBankEdit(files, readFile(paths[1]));
+}
+
+int cmdAddEvent(int argc, char** argv) {
+    BankEditFiles files;
+    std::vector<fs::path> paths;
+    std::string eventPath;
+    std::string sample;
+    std::string output;
+    std::string like;
+    std::optional<double> volume;
+    bool looped = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (files.Accept(arg, argc, argv, i)) continue;
+        if (arg == "--path") eventPath = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--sample") sample = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--output") output = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--like") like = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--volume") volume = parseStrictDouble(requireOptionValue(argc, argv, i, arg), "--volume");
+        else if (arg == "--looped") looped = true;
+        else if (arg.substr(0, 2) == "--") throw std::runtime_error("Unknown add-event option: " + std::string(arg));
+        else paths.push_back(utf8Path(arg));
+    }
+    if (paths.size() != 2 || eventPath.empty() || sample.empty()) {
+        printUsage();
+        return 2;
+    }
+    files.Input = paths[0];
+    files.Output = paths[1];
+
+    // A number, two of them with a colon, or a name.
+    std::string wave;
+    if (sample.find_first_not_of("0123456789:") == std::string::npos) {
+        const auto colon = sample.find(':');
+        const auto bankIndex = colon == std::string::npos ? 0u : parseStrictUnsigned<std::uint32_t>(sample.substr(0, colon), "--sample");
+        const auto sampleIndex = parseStrictUnsigned<std::uint32_t>(colon == std::string::npos ? sample : sample.substr(colon + 1), "--sample");
+        wave = "{\"bank\":" + std::to_string(bankIndex) + ",\"sample\":" + std::to_string(sampleIndex) + '}';
+    } else {
+        wave = "{\"sample\":" + jsonEscape(sample) + '}';
+    }
+    std::ostringstream instrument;
+    instrument.imbue(std::locale::classic());
+    instrument << "\"wave\":" << wave;
+    if (volume) instrument << ",\"volume_db\":" << *volume;
+
+    std::string operations;
+    if (like.empty()) {
+        operations = "[{\"op\":\"add-event\",\"path\":" + jsonEscape(eventPath)
+            + (output.empty() ? std::string{} : ",\"output\":" + jsonEscape(output))
+            + ",\"looped\":" + (looped ? "true" : "false")
+            + ",\"instrument\":{" + instrument.str() + "}}]";
+    } else {
+        // Keep the template's mix, limits and distances; only its sound goes.
+        operations = "[{\"op\":\"clone-event\",\"as\":\"event\",\"event\":" + jsonEscape(like) + ",\"path\":" + jsonEscape(eventPath) + "},"
+            "{\"op\":\"clear-timeline\",\"event\":\"$event\"},"
+            "{\"op\":\"add-instrument\",\"as\":\"instrument\",\"event\":\"$event\"," + instrument.str() + (looped ? ",\"loop_count\":-1}" : "}");
+        if (looped) operations += ",{\"op\":\"loop-instrument\",\"event\":\"$event\",\"instrument\":\"$instrument\"}";
+        if (!output.empty()) operations += ",{\"op\":\"set-event\",\"event\":\"$event\",\"output\":" + jsonEscape(output) + '}';
+        operations += ']';
+    }
+    return applyBankEdit(files, operations);
+}
 }
 
 int main(int argc, char** argv) {
@@ -1496,6 +1640,9 @@ int main(int argc, char** argv) {
         if (command == "pack-bank") return cmdPackBank(argc, argv);
         if (command == "patch-bank") return cmdPatchBank(argc, argv);
         if (command == "render") return cmdRender(argc, argv);
+        if (command == "export-project") return cmdExportProject(argc, argv);
+        if (command == "edit-bank") return cmdEditBank(argc, argv);
+        if (command == "add-event") return cmdAddEvent(argc, argv);
         printUsage();
         return 2;
     } catch (const std::exception& err) {
