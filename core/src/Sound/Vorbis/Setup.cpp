@@ -1,5 +1,6 @@
 #include "OpenFmod/Sound/Vorbis/Setup.hpp"
 #include "OpenFmod/Sound/Vorbis/DecoderSetup.hpp"
+#include "OpenFmod/Sound/Vorbis/KnownSetups.hpp"
 #include "OpenFmod/Sound/Vorbis/LowRate.hpp"
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
@@ -41,6 +42,17 @@ std::shared_ptr<Headers> generateLowRate(std::uint32_t rate, std::uint32_t chann
     SetBlockSizes(result->Packets[0], to);
     return result;
 }
+// The setup for audio of one rate that was encoded as if it had another.
+std::shared_ptr<Headers> generateAt(std::uint32_t encoderRate, std::uint32_t rate, std::uint32_t channels, int quality, int coupling) {
+    auto result = generate(encoderRate, channels, quality, coupling);
+    for (unsigned index = 0; index < 4; ++index) {
+        result->Packets[0].at(12 + index) = static_cast<unsigned char>(rate >> (index * 8));
+    }
+    return result;
+}
+}
+std::uint32_t EncoderRate(std::uint32_t rate) {
+    return rate < 38000 ? 32000 : rate < 46000 ? 44100 : 48000;
 }
 void SetupRegistry::SetCache(std::shared_ptr<ISetupCache> cache) {
     const std::lock_guard lock(mutex);
@@ -84,15 +96,31 @@ std::shared_ptr<const Headers> SetupRegistry::Resolve(std::uint32_t rate, std::u
             return publish(key, headers.emplace(key, std::move(candidate)).first->second);
         }
     }
+    const auto encoderRate = EncoderRate(rate);
+    if (encoderRate != rate) {
+        auto candidate = generateAt(encoderRate, rate, channels, 30, channels == 2);
+        const auto& packet = candidate->Packets[2];
+        if (Binary::Crc32({reinterpret_cast<const char*>(packet.data()), packet.size()}) == expected) {
+            return publish(key, headers.emplace(key, std::move(candidate)).first->second);
+        }
+    }
+    if (auto known = FindKnownSetup(expected); !known.empty()) {
+        auto candidate = generateAt(encoderRate, rate, channels, 30, channels == 2);
+        candidate->Packets[2] = std::move(known);
+        SetBlockSizes(candidate->Packets[0], {256, 2048});
+        return publish(key, headers.emplace(key, std::move(candidate)).first->second);
+    }
     auto& position = positions[{rate, channels}];
     const int modes = channels > 1 ? 2 : 1;
-    while (position < 111 * modes) {
+    const int count = 111 * modes;
+    while (position < (encoderRate != rate ? 2 : 1) * count) {
         // Banks are made at quality 30 as a rule, with the channels coupled.
         // Asked first, it saves some eighty encoder setups; then -10 to 100.
-        const int step = position / modes;
+        const int step = position % count / modes;
         const int quality = !step ? 30 : step <= 40 ? step - 11 : step - 10;
         const int coupling = modes == 2 ? 1 - position % modes : 0;
-        auto candidate = generate(rate, channels, quality, coupling);
+        auto candidate = position < count ? generate(rate, channels, quality, coupling)
+            : generateAt(encoderRate, rate, channels, quality, coupling);
         const auto& packet = candidate->Packets[2];
         const auto actual = Binary::Crc32({reinterpret_cast<const char*>(packet.data()), packet.size()});
         const auto inserted = headers.emplace(std::array<std::uint32_t, 3>{rate, channels, actual}, std::move(candidate));

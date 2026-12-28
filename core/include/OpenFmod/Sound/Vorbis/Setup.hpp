@@ -12,6 +12,10 @@ namespace OpenFmod::Sound::Vorbis {
 struct Headers {
     std::array<std::vector<unsigned char>, 3> Packets;
 };
+// The rate to set the encoder up for. FMOD's runtime finds a setup by its checksum
+// among those of its own encoder, and libvorbis makes the same ones at 32, 44.1
+// and 48 kHz. Audio of any other rate is encoded with the nearest of these.
+std::uint32_t EncoderRate(std::uint32_t rate);
 class DecoderSetup;
 class SetupRegistry {
 public:

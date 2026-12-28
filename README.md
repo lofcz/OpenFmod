@@ -8,4 +8,4 @@ Not affiliated with or endorsed by Firelight Technologies. No original FMOD sour
 
 ## License
 
-OpenFmod is licensed under the [MIT License](LICENSE). Third-party dependencies retain their respective licenses.
+OpenFmod is licensed under the [MIT License](LICENSE). Third-party dependencies retain their respective licenses. `core/src/Sound/Vorbis/KnownSetups.cpp` holds data from [vgmstream](https://github.com/vgmstream/vgmstream) under the ISC licence, with its notice in the file.

@@ -1,4 +1,5 @@
 #include "OpenFmod/Sound/Writer.hpp"
+#include "OpenFmod/Sound/Vorbis/Setup.hpp"
 #include "OpenFmod/Sound/Vorbis/State.hpp"
 #include "OpenFmod/Binary/Checksum.hpp"
 #include "OpenFmod/Binary/Md5.hpp"
@@ -316,9 +317,10 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
         if (totalFrames > 0x3FFFFFFFu) throw FormatError("Vorbis sample exceeds FSB5 frame limit");
 
         Vorbis::State encoder;
-        int coupling = input.Channels > 1 ? 1 : 0;
+        // libvorbis has a 5.1 mode of its own that FMOD's runtime does not know.
+        int coupling = input.Channels == 2 ? 1 : 0;
         if (vorbis_encode_setup_vbr(&encoder.Info, static_cast<long>(input.Channels),
-                                    static_cast<long>(input.Rate), quality / 100.0f)) {
+                                    static_cast<long>(Vorbis::EncoderRate(input.Rate)), quality / 100.0f)) {
             throw FormatError("Cannot configure Vorbis encoder");
         }
         if (vorbis_encode_ctl(&encoder.Info, OV_ECTL_COUPLING_SET, &coupling)

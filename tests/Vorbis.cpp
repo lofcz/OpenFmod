@@ -4,6 +4,7 @@
 #include "OpenFmod/Binary/Checksum.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Audio/PcmSource.hpp"
+#include <array>
 #include <vorbis/vorbisenc.h>
 #include <chrono>
 #include <cmath>
@@ -203,6 +204,12 @@ void CheckVorbis() {
         const auto same = registry.Prepare(11025, 1, 971305882) == ready;
         cache->Released.set_value();
         if (!searching.get() || !same || !cache->Waited) throw std::runtime_error("Searching a Vorbis setup blocked a ready one");
+    }
+    // Setups that libvorbis does not produce: two that Unity uses, and one of FMOD's largest.
+    for (const auto& [rate, channels, checksum] : std::vector<std::array<std::uint32_t, 3>>{
+        {22050, 1, 0x8d00698d}, {8000, 1, 0x9f62e5dd}, {48000, 2, 0x7244a8d0}}) {
+        OpenFmod::Sound::Vorbis::SetupRegistry registry;
+        registry.Prepare(rate, channels, checksum);
     }
     {
         OpenFmod::Sound::Sample emptyChannels;
