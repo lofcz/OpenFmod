@@ -11,6 +11,7 @@
 #include <sstream>
 namespace OpenFmod::Bank {
 namespace {
+struct JsonMember;
 struct Json {
     enum class Kind { Null, Boolean, Number, String, Array, Object };
     Kind Type{};
@@ -18,7 +19,11 @@ struct Json {
     double Number{};
     std::string Text;
     std::vector<Json> Items;
-    std::vector<std::pair<std::string, Json>> Members;
+    std::vector<JsonMember> Members;
+};
+struct JsonMember {
+    std::string Name;
+    Json Value;
 };
 class Parser {
 public:
@@ -106,9 +111,9 @@ private:
                 if (peek() != '"') fail("Expected a name");
                 auto name = string();
                 expect(':');
-                if (std::any_of(result.Members.begin(), result.Members.end(), [&](const auto& member) { return member.first == name; })) fail("Repeated name " + name);
+                if (std::any_of(result.Members.begin(), result.Members.end(), [&](const auto& member) { return member.Name == name; })) fail("Repeated name " + name);
                 auto member = value(depth + 1);
-                result.Members.emplace_back(std::move(name), std::move(member));
+                result.Members.push_back({std::move(name), std::move(member)});
             } while (accept(','));
             expect('}');
         } else if (text.substr(position, 4) == "true" || text.substr(position, 5) == "false") {
@@ -442,7 +447,7 @@ public:
     }
     const Json* Find(const std::string& name) {
         known.insert(name);
-        for (const auto& member : object.Members) if (member.first == name) return member.second.Type == Json::Kind::Null ? nullptr : &member.second;
+        for (const auto& member : object.Members) if (member.Name == name) return member.Value.Type == Json::Kind::Null ? nullptr : &member.Value;
         return nullptr;
     }
     const Json& Require(const char* name) {
@@ -510,7 +515,7 @@ public:
     }
     Fields Nested(const Json& value) const { return Fields(editor, names, value); }
     void Finish() const {
-        for (const auto& member : object.Members) if (!known.count(member.first)) throw FormatError("Unknown member: " + member.first);
+        for (const auto& member : object.Members) if (!known.count(member.Name)) throw FormatError("Unknown member: " + member.Name);
     }
 private:
     // What an event is made of: "$name.track", "$name.master" or "$name.instrument".
@@ -628,7 +633,7 @@ private:
             if (list->Type != Json::Kind::Array || !result.Waves.empty()) throw FormatError("Expected either wave or an array of waves");
             for (const auto& item : list->Items) {
                 WaveChoice choice;
-                if (item.Type == Json::Kind::Object && std::any_of(item.Members.begin(), item.Members.end(), [](const auto& member) { return member.first == "wave"; })) {
+                if (item.Type == Json::Kind::Object && std::any_of(item.Members.begin(), item.Members.end(), [](const auto& member) { return member.Name == "wave"; })) {
                     auto entry = fields.Nested(item);
                     choice.Wave = wave(entry, entry.Require("wave"));
                     choice.Weight = entry.Number("weight").value_or(1);
