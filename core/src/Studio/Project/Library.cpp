@@ -1,4 +1,5 @@
 #include "OpenFmod/Studio/Project/Library.hpp"
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -83,62 +84,34 @@ std::optional<Resource> lookupResource(const Project& project, const ResourceKey
     }
     return std::nullopt;
 }
-}
-
-void Library::add(const std::shared_ptr<const Project>& project) {
-    if (!projects.emplace(project->Id, project).second) throw FormatError("Project is already loaded");
-    const auto store = [&](Bank::Guid id, const auto* resource) {
-        const ResourceKey key{typeid(*resource), id};
-        const auto found = objects.find(key);
-        if (found != objects.end()) {
-            // The newer project owns shared GUIDs regardless of load order.
-            // Retain a separate comparison entry for shadowed legacy objects:
-            // a conflict within either format must fail now, not during unload.
-            const Entry* existing = &found->second;
-            const auto legacy = [](const Project& owner) { return owner.Version == 134 || owner.Version == 135; };
-            if (legacy(*project) && !legacy(*existing->Owner)) {
-                const auto [entry, inserted] = shadowed.emplace(key, Entry{resource, project});
-                if (inserted) return;
-                existing = &entry->second;
-            } else if (!legacy(*project) && legacy(*existing->Owner)) {
-                shadowed.emplace(key, std::move(found->second));
-                found->second = Entry{resource, project};
-                return;
-            }
-            bool same = Resource(resource).index() == existing->Value.index();
-            if constexpr (std::is_same_v<std::decay_t<decltype(*resource)>, Sound::Sample>) {
-                same = same && sameSample(*resource, *std::get<const Sound::Sample*>(existing->Value));
-            } else same = same && project->EncodedObjects.at(key) == existing->Owner->EncodedObjects.at(key);
-            if (!same) throw FormatError(std::string("Loaded banks contain conflicting resource definitions: ") + typeid(*resource).name());
-        } else objects.emplace(key, Entry{resource, project});
+bool isLegacy(const Project& project) { return project.Version == 134 || project.Version == 135; }
+template<class TVisitor>
+void visitResources(const Project& project, TVisitor visitor) {
+    const auto visit = [&](const auto& resources) {
+        for (const auto& [id, value] : resources) visitor(id, &value);
     };
-    const auto collect = [&](const auto& resources) {
-        for (const auto& [id, value] : resources) store(id, &value);
-    };
-    collect(project->Events);
-    collect(project->Timelines);
-    collect(project->Instruments);
-    collect(project->Buses);
-    collect(project->Effects);
-    collect(project->Sends);
-    collect(project->Sidechains);
-    collect(project->Snapshots);
-    collect(project->VolumeControls);
-    collect(project->Parameters);
-    collect(project->ParameterLayouts);
-    collect(project->Controllers);
-    collect(project->Curves);
-    collect(project->Mappings);
-    collect(project->Modulators);
-    for (const auto& [id, wave] : project->Sources.Waves) {
-        store(id, &project->Sources.Require(id));
+    visit(project.Events);
+    visit(project.Timelines);
+    visit(project.Instruments);
+    visit(project.Buses);
+    visit(project.Effects);
+    visit(project.Sends);
+    visit(project.Sidechains);
+    visit(project.Snapshots);
+    visit(project.VolumeControls);
+    visit(project.Parameters);
+    visit(project.ParameterLayouts);
+    visit(project.Controllers);
+    visit(project.Curves);
+    visit(project.Mappings);
+    visit(project.Modulators);
+    for (const auto& [id, wave] : project.Sources.Waves) {
+        visitor(id, &project.Sources.Require(id));
         static_cast<void>(wave);
     }
-    for (const auto& item : project->Catalog) {
-        const auto [existing, inserted] = paths.emplace(item.Path, item.Id);
-        if (!inserted && existing->second != item.Id) throw FormatError("Conflicting bank resource path");
-    }
 }
+}
+
 std::uint64_t Library::GetRevision() const { return revision; }
 std::uint64_t Library::GetSampleRevision(const Bank::Guid& wave) const {
     const auto found = sampleRevisions.find(wave);
@@ -148,22 +121,86 @@ Bank::Guid Library::Load(std::string bytes) { return Load(ReadProject(std::move(
 Bank::Guid Library::Load(Project parsed) {
     if (revision == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Library revision overflow");
     const auto project = std::make_shared<const Project>(std::move(parsed));
-    Library staged = *this;
-    staged.add(project);
-    ++staged.revision;
-    *this = std::move(staged);
+    if (projects.count(project->Id)) throw FormatError("Project is already loaded");
+    const auto legacy = isLegacy(*project);
+    // Everything that can fail comes before the first change to the library.
+    decltype(projects) addedProject{{project->Id, project}};
+    std::vector<std::pair<decltype(objects)::const_iterator, decltype(objects)::node_type>> addedObjects;
+    decltype(paths) addedPaths;
+    std::vector<std::pair<Definitions*, Definitions>> sharedObjects;
+    std::vector<PathEntry*> usedPaths;
+    visitResources(*project, [&](const Bank::Guid& id, const auto* resource) {
+        const ResourceKey key{typeid(*resource), id};
+        const Entry added{resource, project};
+        const auto found = objects.lower_bound(key);
+        if (found == objects.end() || found->first != key) {
+            decltype(objects) single;
+            single.emplace(key, Definitions{added, revision + 1, {}});
+            addedObjects.emplace_back(found, single.extract(single.begin()));
+            return;
+        }
+        const auto& owner = active(found->second);
+        auto shared = found->second.Shared;
+        if (shared.empty()) shared.push_back(owner);
+        // Definitions must agree within the old formats and within the newer
+        // ones: a conflict must fail now, not during unload.
+        const auto existing = std::find_if(shared.begin(), shared.end(), [&](const Entry& entry) { return isLegacy(*entry.Owner) == legacy; });
+        if (existing != shared.end()) {
+            bool same = false;
+            if constexpr (std::is_same_v<std::decay_t<decltype(*resource)>, Sound::Sample>) {
+                same = sameSample(*resource, *std::get<const Sound::Sample*>(existing->Value));
+            } else same = project->EncodedObjects.at(key) == existing->Owner->EncodedObjects.at(key);
+            if (!same) throw FormatError(std::string("Loaded banks contain conflicting resource definitions: ") + typeid(*resource).name());
+        }
+        // The newer project owns shared GUIDs regardless of load order. The
+        // earliest load decides among equals until something is unloaded.
+        const auto& loaded = !legacy && isLegacy(*owner.Owner) ? added : owner;
+        shared.insert(std::find_if(shared.begin(), shared.end(), [&](const Entry& entry) {
+            const auto other = isLegacy(*entry.Owner);
+            return other == legacy ? project->Id < entry.Owner->Id : other;
+        }), added);
+        sharedObjects.emplace_back(&found->second, Definitions{loaded, revision + 1, std::move(shared)});
+    });
+    for (const auto& item : project->Catalog) {
+        const auto found = paths.find(item.Path);
+        auto& entry = found != paths.end() ? found->second : addedPaths.emplace(item.Path, PathEntry{item.Id}).first->second;
+        if (entry.Id != item.Id) throw FormatError("Conflicting bank resource path");
+        usedPaths.push_back(&entry);
+    }
+    // From here on nodes only move, which neither allocates nor throws.
+    projects.merge(addedProject);
+    for (auto& [position, node] : addedObjects) objects.insert(position, std::move(node));
+    paths.merge(addedPaths);
+    for (auto& [target, replacement] : sharedObjects) *target = std::move(replacement);
+    for (auto* path : usedPaths) ++path->Uses;
+    ++revision;
     return project->Id;
 }
 void Library::Unload(const Bank::Guid& id) {
     if (revision == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Library revision overflow");
-    if (!projects.count(id)) throw FormatError("Cannot unload an unknown project");
-    Library staged;
-    staged.revision = revision + 1;
-    for (const auto& [key, project] : projects) if (key != id) staged.add(project);
-    for (const auto& [wave, sampleRevision] : sampleRevisions) {
-        if (staged.Contains<Sound::Sample>(wave)) staged.sampleRevisions.emplace(wave, sampleRevision);
+    const auto loaded = projects.find(id);
+    if (loaded == projects.end()) throw FormatError("Cannot unload an unknown project");
+    // Nothing below allocates or throws. The identity may live in the project.
+    const auto project = loaded->second;
+    visitResources(*project, [&](const Bank::Guid& resourceId, const auto* resource) {
+        const auto found = objects.find(ResourceKey{typeid(*resource), resourceId});
+        auto& definitions = found->second;
+        auto& shared = definitions.Shared;
+        if (shared.empty()) {
+            objects.erase(found);
+            if constexpr (std::is_same_v<std::decay_t<decltype(*resource)>, Sound::Sample>) sampleRevisions.erase(resourceId);
+            return;
+        }
+        shared.erase(std::find_if(shared.begin(), shared.end(), [&](const Entry& entry) { return entry.Owner == project; }));
+        definitions.Loaded = shared.front();
+        if (shared.size() == 1) shared.clear();
+    });
+    for (const auto& item : project->Catalog) {
+        const auto found = paths.find(item.Path);
+        if (!--found->second.Uses) paths.erase(found);
     }
-    *this = std::move(staged);
+    projects.erase(loaded);
+    unloadRevision = ++revision;
 }
 void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
     const auto currentIt = projects.find(id);
@@ -186,11 +223,7 @@ void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
     const auto isSoleOwner = [](const Library& lib, const Bank::Guid& ownerId, const Bank::Guid& wave) {
         const ResourceKey key{typeid(Sound::Sample), wave};
         const auto found = lib.objects.find(key);
-        if (found == lib.objects.end() || found->second.Owner->Id != ownerId || lib.shadowed.count(key)) return false;
-        for (const auto& [projectId, project] : lib.projects) {
-            if (projectId != ownerId && project->Sources.Waves.count(wave)) return false;
-        }
-        return true;
+        return found != lib.objects.end() && found->second.Shared.empty() && found->second.Loaded.Owner->Id == ownerId;
     };
     for (const auto& [wave, info] : candidate->Sources.Waves) {
         const auto existing = current->Sources.Waves.find(wave);
@@ -202,20 +235,22 @@ void Library::ExchangeSamples(Library& prepared, const Bank::Guid& id) {
         }
     }
     std::vector<std::pair<Entry*, Entry>> updates;
-    const auto collectRebinds = [&](std::map<ResourceKey, Entry>& entries,
+    const auto collectRebinds = [&](Library& library,
                                     const std::shared_ptr<const Project>& from,
                                     const std::shared_ptr<const Project>& to) {
-        for (auto& [key, entry] : entries) {
-            if (entry.Owner != from) continue;
-            const auto resource = lookupResource(*to, key);
-            if (!resource) throw FormatError("Event definitions changed; restart required");
-            updates.emplace_back(&entry, Entry{*resource, to});
+        for (auto& [key, definitions] : library.objects) {
+            const auto rebind = [&, &key = key](Entry& entry) {
+                if (entry.Owner != from) return;
+                const auto resource = lookupResource(*to, key);
+                if (!resource) throw FormatError("Event definitions changed; restart required");
+                updates.emplace_back(&entry, Entry{*resource, to});
+            };
+            rebind(definitions.Loaded);
+            for (auto& entry : definitions.Shared) rebind(entry);
         }
     };
-    collectRebinds(objects, current, candidate);
-    collectRebinds(shadowed, current, candidate);
-    collectRebinds(prepared.objects, candidate, current);
-    collectRebinds(prepared.shadowed, candidate, current);
+    collectRebinds(*this, current, candidate);
+    collectRebinds(prepared, candidate, current);
     auto nextSampleRevisions = sampleRevisions;
     auto nextPreparedSampleRevisions = prepared.sampleRevisions;
     const auto nextRevision = revision + 1;
@@ -240,16 +275,16 @@ std::shared_ptr<const Project> Library::GetProject(const Bank::Guid& id) const {
 Bank::Guid Library::FindId(const std::string& path) const {
     const auto found = paths.find(path);
     if (found == paths.end()) throw FormatError("Unknown bank resource path: " + path);
-    return found->second;
+    return found->second.Id;
 }
 std::string Library::GetPath(const Bank::Guid& id) const {
-    for (const auto& [path, value] : paths) if (value == id) return path;
+    for (const auto& [path, entry] : paths) if (entry.Id == id) return path;
     throw FormatError("Resource path is not present in loaded string banks");
 }
 const Library::Entry& Library::requireEntry(const ResourceKey& key) const {
     const auto found = objects.find(key);
     if (found == objects.end()) throw FormatError("Missing project resource owner");
-    return found->second;
+    return active(found->second);
 }
 }
 

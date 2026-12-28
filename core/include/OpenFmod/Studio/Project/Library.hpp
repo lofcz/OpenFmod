@@ -26,7 +26,8 @@ public:
         std::vector<std::shared_ptr<const TValue>> result;
         const std::type_index type(typeid(TValue));
         for (auto item = objects.lower_bound({type, {}}); item != objects.end() && item->first.first == type; ++item) {
-            result.emplace_back(item->second.Owner, std::get<const TValue*>(item->second.Value));
+            const auto& entry = active(item->second);
+            result.emplace_back(entry.Owner, std::get<const TValue*>(entry.Value));
         }
         return result;
     }
@@ -51,14 +52,29 @@ private:
         Resource Value;
         std::shared_ptr<const Project> Owner;
     };
+    struct Definitions {
+        // The owner that loading chose. The next unload anywhere hands a
+        // shared resource to the first of its definitions.
+        Entry Loaded;
+        std::uint64_t Revision{};
+        // Every definition of a resource that several banks hold, in the
+        // order of precedence; empty while there is only one.
+        std::vector<Entry> Shared;
+    };
+    struct PathEntry {
+        Bank::Guid Id;
+        std::size_t Uses{};
+    };
+    const Entry& active(const Definitions& definitions) const {
+        return definitions.Shared.empty() || definitions.Revision > unloadRevision ? definitions.Loaded : definitions.Shared.front();
+    }
     const Entry& requireEntry(const ResourceKey& key) const;
-    void add(const std::shared_ptr<const Project>& project);
     std::map<Bank::Guid, std::shared_ptr<const Project>> projects;
-    std::map<ResourceKey, Entry> objects;
-    std::map<ResourceKey, Entry> shadowed;
-    std::map<std::string, Bank::Guid> paths;
+    std::map<ResourceKey, Definitions> objects;
+    std::map<std::string, PathEntry> paths;
     std::map<Bank::Guid, std::uint64_t> sampleRevisions;
     std::uint64_t revision{};
+    std::uint64_t unloadRevision{};
 };
 }
 #endif
