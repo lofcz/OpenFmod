@@ -12,6 +12,9 @@ class EffectProcessor final : public Audio::IAudioProcessor, public Audio::IAudi
 public:
     EffectProcessor(const Effect& effect, std::uint32_t sampleRate);
     void SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames = 0);
+    // How long an automated change takes: FMOD 2.1.7 moves the filters of these
+    // effects over many frames once they run. Other settings apply at once.
+    std::uint32_t AutomationRamp() const;
     void SetBypassed(bool value);
     void SetPannerBlend(float value);
     void SetEventMaximumDistance(float distance);
@@ -32,6 +35,7 @@ private:
     std::optional<Audio::MixMatrix> downmix;
     Audio::SpeakerMode downmixLayout{Audio::SpeakerMode::Stereo};
     bool bypassed{};
+    bool processed{};
     std::optional<float> pannerBlend;
     std::optional<float> eventMaximumDistance;
     float pannerGain{1};

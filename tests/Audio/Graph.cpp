@@ -707,4 +707,50 @@ void CheckAudioGraph() {
         sending.Render(heard.data(), 100);
         ramps(0.5f, 0, "A closing send cut its sound off");
     }
+    {
+        // An automated filter moves over many frames once it runs: 128 for the
+        // pass filters and 1024 for the bands of an equalizer.
+        using namespace OpenFmod::Audio;
+        using namespace OpenFmod::Studio;
+        const OpenFmod::Bank::Guid bankId{90}, busId{91}, passId{92}, bandId{93};
+        Effect pass{};
+        pass.Id = passId;
+        pass.Type = 5;
+        pass.Parameters = {1000.f, 1.f};
+        Effect bands{};
+        bands.Id = bandId;
+        bands.Type = 36;
+        bands.Parameters = {std::int32_t{9}, 1000.f, 1.f, 6.f};
+        while (bands.Parameters.size() < 20) for (const EffectParameter& value : {EffectParameter{std::int32_t{0}}, EffectParameter{1000.f}, EffectParameter{0.7f}, EffectParameter{0.f}})
+            bands.Parameters.push_back(value);
+        Project project{};
+        project.Id = bankId;
+        project.Effects.emplace(passId, pass);
+        project.Effects.emplace(bandId, bands);
+        auto& bus = project.Buses[busId];
+        bus.Id = busId;
+        bus.Kind = BusKind::Master;
+        bus.ChannelLayout = static_cast<std::uint32_t>(SpeakerMode::Stereo);
+        bus.PreEffects = {{passId, 0}, {bandId, 0}};
+        Library library;
+        library.Load(std::move(project));
+        BusGraph automated(library, 48000);
+        auto wave = std::make_shared<PcmData>();
+        wave->Layout = {48000, 2, 4096};
+        for (std::size_t index = 0; index < 8192; ++index) wave->Samples.push_back(std::sin(static_cast<float>(index * index % 6283) * 0.001f));
+        automated.GetMixer(busId).Play(std::make_unique<PcmSource>(wave));
+        EffectProcessor first(pass, 48000), second(bands, 48000);
+        for (std::size_t block = 0; block < 4; ++block) {
+            if (block == 1) {
+                automated.SetSnapshots({{passId, 1000, {0, 4000, 100, false}}, {bandId, 1001, {0, 4000, 100, false}}});
+                first.SetParameter(0, 4000.f, 128);
+                second.SetParameter(1, 4000.f, 1024);
+            }
+            std::vector<float> actual(2 * 1024), wanted(wave->Samples.begin() + 2048 * block, wave->Samples.begin() + 2048 * (block + 1));
+            automated.Render(actual.data(), 1024);
+            first.Process(wanted.data(), 1024);
+            second.Process(wanted.data(), 1024);
+            if (actual != wanted) throw std::runtime_error("An automated filter jumped to its new setting");
+        }
+    }
 }

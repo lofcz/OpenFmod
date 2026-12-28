@@ -10,6 +10,7 @@ public:
     StandardEffect(const Effect& effect, std::uint32_t rate);
     void Configure(const std::vector<EffectParameter>& values, std::uint32_t rampFrames = 0);
     void Process(float* signal, std::size_t frames, std::size_t channels = 2);
+    bool IsPassFilter() const { return kind == LowPass || kind == HighPass; }
 private:
     enum Kind : std::uint32_t {
         LowPass = 3, HighPass = 5, Echo = 6, Fader = 7, Flange = 8, Distortion = 9,

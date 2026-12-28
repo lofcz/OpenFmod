@@ -16,6 +16,7 @@ void EffectProcessor::Process(const float* input, float* output, std::size_t fra
         std::copy_n(input, frames * channels, output);
         return;
     }
+    processed = true;
     if (std::holds_alternative<Audio::Panner>(unit)) {
         if (inputLayout == Audio::SpeakerMode::Mono) {
             std::get<Audio::Panner>(unit).ProcessMono(input, output, frames);

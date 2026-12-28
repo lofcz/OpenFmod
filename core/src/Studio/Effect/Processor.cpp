@@ -67,6 +67,12 @@ void EffectProcessor::SetEventMaximumDistance(float distance) {
     }
     eventMaximumDistance = distance;
 }
+std::uint32_t EffectProcessor::AutomationRamp() const {
+    if (!processed) return 0;
+    if (std::holds_alternative<Audio::MultibandEq>(unit)) return 1024;
+    const auto* standard = std::get_if<StandardEffect>(&unit);
+    return standard && standard->IsPassFilter() ? 128 : 0;
+}
 void EffectProcessor::SetParameter(std::size_t index, EffectParameter value, std::uint32_t rampFrames) {
     setParameter(index, std::move(value), rampFrames, true);
 }
@@ -120,6 +126,7 @@ void EffectProcessor::SetBypassed(bool value) { bypassed = value; }
 void EffectProcessor::Process(float* stereo, std::size_t frames) {
     if ((frames && !stereo) || frames > std::numeric_limits<std::size_t>::max() / 2) throw FormatError("Invalid effect output buffer");
     if (!frames || bypassed) return;
+    processed = true;
     if (sidechainEnabled) {
         prepareSidechain(frames);
         ProcessWithSidechain(stereo, frames, mixedSidechain.data(), 2);
