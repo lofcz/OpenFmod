@@ -15,21 +15,24 @@ Binary output: `build/tools/openfmod-bank`
 
 ---
 
-## CLI Reference (All 10 Subcommands)
+## CLI Reference (All 12 Subcommands)
 
 ### 1. `inspect`
 Inspects a `.bank`, `.strings.bank`, or raw `.fsb` (`FSB5`) file and dumps its RIFF/`FEV ` chunk tree, catalog (`GUID -> path`), events, buses, parameters, waves, and FSB5 sub-sound metadata as JSON.
 
 ```bash
-openfmod-bank inspect <input.bank|input.strings.bank|input.fsb>
+openfmod-bank inspect <input.bank|input.strings.bank|input.fsb> [--key <key> | --key-file <file>]
 ```
+
+#### Encrypted sound banks
+`inspect`, `unpack`, `extract` and `rebuild` read encrypted `FSB5` data when given its key, as `--key <key>` or as a file that holds only the key (`--key-file`, which keeps it out of the process list). `rebuild` encrypts its output with the same key. A missing or wrong key is an error; keys are never searched for. `inspect` without the key still prints the rest of the bank, then fails.
 
 ### 2. `unpack`
 Decodes all FSB5 sub-sounds (PCM8, PCM16, PCM24, PCM32, PCMFLOAT, IMA-ADPCM, FADPCM, Vorbis) from a `.bank` or `.fsb` into 16-bit PCM `.wav` files.
 
 ```bash
 openfmod-bank unpack <input.bank|input.fsb> <output_dir> \
-  [--rate 48000 | --native-rate] [--bank <idx>] [--limit <n>]
+  [--rate 48000 | --native-rate] [--bank <idx>] [--limit <n>] [--key <key> | --key-file <file>]
 ```
 
 ### 3. `pack-fsb5`
@@ -165,6 +168,31 @@ openfmod-bank add-event <input.bank> <output.bank> --path event:/Mod/Horn --samp
   --strings Master.strings.bank --strings-out Master.new.strings.bank [--with <other.bank> ...]
 ```
 
+### 11. `extract`
+Writes every sample of a `.bank` or `.fsb` to `<folder>/bank<N>/<sample name>.wav` at its native rate, with `manifest.json` beside them: sample order, names, files, rate, channels, frames, peak, loop, cues (sync points) and a hash of the audio. File names are sanitised and made unique. A folder that already has a manifest is only overwritten with `--force`.
+
+```bash
+openfmod-bank extract <input.bank|input.fsb> <folder> \
+  [--format pcm16|float] [--force] [--key <key> | --key-file <file>]
+```
+
+### 12. `rebuild`
+Makes a new file from the original and the edited folder. Only samples whose audio changed are encoded; all others keep their encoded bytes and metadata, and all chunks but the sounds are copied. Without an edit the output is byte-identical to the original.
+
+```bash
+openfmod-bank rebuild <original.bank|original.fsb> <folder> <output> \
+  [--format vorbis|pcm16|fadpcm|float|pcm8|pcm24|pcm32] [--quality 30] \
+  [--no-loops] [--no-cues] [--no-names] [--no-peaks] [--key <key> | --key-file <file>]
+```
+
+Edits:
+- **Audio:** overwrite a WAV. Length, sample rate and channel count may change. The sample keeps its name, loop and cues, which must fit the new length, and its peak is measured anew. Event timelines are not changed; a warning names samples whose duration did.
+- **Metadata:** change `name`, `loop` (`{"begin", "end"}`, both included, or `null`), `cues` or `peak` in the manifest. `rate`, `channels` and `frames` only inform.
+- **New sample:** append an entry with a `file` and no `index` after the others. It is encoded with the codec of its sound bank.
+- **New sound bank:** append `{"codec": "fadpcm", "samples": [...]}` without an `index` to `banks`, for samples that need another codec. No wave refers to new samples yet.
+- **Removal:** delete a sample's entry. This fails while a wave of the bank uses it. Waves follow samples that move.
+- **Codec:** `--format`, or another `codec` in the manifest, encodes all samples of a sound bank again, from the original where the WAV did not change. FMOD's own runtime opens `vorbis`, `fadpcm` and `pcm16` banks, but not the other formats.
+
 ---
 
 ## C++ SDK APIs (MIT Licensed)
@@ -173,9 +201,12 @@ openfmod-bank add-event <input.bank> <output.bank> --path event:/Mod/Horn --samp
 |---|---|---|
 | `OpenFmod/Sound/Bank.hpp` | `CodecId`, `CodecName`, `ReadBank` | Parse FSB5 v1 (`PCM8`, `PCM16`, `PCM24`, `PCM32`, `PCMFLOAT`, `IMAADPCM`, `VORBIS`, `FADPCM`) |
 | `OpenFmod/Sound/Decode.hpp` | `Sound::DecodeSample` | Decode any supported FSB5 sample to normalized interleaved float PCM |
-| `OpenFmod/Sound/Writer.hpp` | `Sound::WriteFsb5Pcm16`, `Sound::WriteFsb5Float`, `Sound::WriteFsb5Vorbis` | Encode valid FSB5 v1 banks (with metadata, names, Vorbis Type-11 CRC32 + seek tables) |
+| `OpenFmod/Sound/Writer.hpp` | `Sound::WriteFsb5Pcm16`, `Sound::WriteFsb5Float`, `Sound::WriteFsb5Vorbis`, `Sound::WriteFsb5` | Encode valid FSB5 v1 banks (with metadata, names, Vorbis Type-11 CRC32 + seek tables) |
+| `OpenFmod/Sound/Editor.hpp` | `Sound::BankEditor` | Replace, add, remove, rename and convert the samples of an FSB5 bank, and edit loops, cues and peaks; the rest stays as encoded |
+| `OpenFmod/Sound/Encryption.hpp` | `Sound::DecryptFsb5`, `Sound::EncryptFsb5` | FSB5 encryption with a known key |
+| `OpenFmod/Bank/SoundEditor.hpp` | `Bank::SoundEditor`, `Bank::DecryptSounds` | Edit all sound banks of a `.bank` or `.fsb` file and add new ones |
 | `OpenFmod/Bank/Catalog.hpp` | `Bank::WriteCatalog`, `Bank::WriteStringsBank` | Compile `(Guid, Path)` tables into `STDT` Radix Trie payloads and `.strings.bank` files |
-| `OpenFmod/Bank/Patcher.hpp` | `Bank::PatchBankSnd` | In-place `SND `/`SNDH` FSB5 sub-bank replacement in existing `.bank` files |
+| `OpenFmod/Bank/Patcher.hpp` | `Bank::PatchSounds`, `Bank::PatchBankSnd` | Replace and add FSB5 sub-banks in existing `.bank` files, with one or several `SND ` chunks |
 | `OpenFmod/Bank/Builder.hpp` | `Bank::WriteSimpleBank` | Build standalone playable FEV v134–v143 `.bank` files from scratch, in the shape that FMOD itself loads |
 | `OpenFmod/Bank/Document.hpp` | `Bank::Document` | A bank as an editable chunk tree that keeps every byte it is not asked to change |
 | `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, buses, parameters, automation, waves and paths, checked on saving |

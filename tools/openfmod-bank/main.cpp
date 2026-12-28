@@ -5,10 +5,13 @@
 #include "OpenFmod/Bank/DocumentJson.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Bank/Patcher.hpp"
+#include "OpenFmod/Bank/SoundEditor.hpp"
 #include "OpenFmod/Bank/Sources.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
+#include "OpenFmod/Binary/Md5.hpp"
 #include "OpenFmod/Sound/Bank.hpp"
 #include "OpenFmod/Sound/Decode.hpp"
+#include "OpenFmod/Sound/Editor.hpp"
 #include "OpenFmod/Sound/Vorbis/Setup.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
@@ -28,6 +31,7 @@
 #include <limits>
 #include <locale>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -541,8 +545,10 @@ OpenFmod::Sound::SampleInput readWav(const fs::path& path) {
 void printUsage() {
     std::cerr
         << "Usage:\n"
-        << "  openfmod-bank inspect <input.bank|input.strings.bank|input.fsb>\n"
-        << "  openfmod-bank unpack <input.bank|input.fsb> <output_dir> [--rate 48000 | --native-rate] [--bank <idx>] [--limit <n>]\n"
+        << "  openfmod-bank inspect <input.bank|input.strings.bank|input.fsb> [--key <key> | --key-file <file>]\n"
+        << "  openfmod-bank unpack <input.bank|input.fsb> <output_dir> [--rate 48000 | --native-rate] [--bank <idx>] [--limit <n>] [--key <key> | --key-file <file>]\n"
+        << "  openfmod-bank extract <input.bank|input.fsb> <folder> [--format pcm16|float] [--force] [--key <key> | --key-file <file>]\n"
+        << "  openfmod-bank rebuild <original.bank|original.fsb> <folder> <output> [--format vorbis|pcm16|float|pcm8|pcm24|pcm32|fadpcm] [--quality 30] [--no-loops] [--no-cues] [--no-names] [--no-peaks] [--key <key> | --key-file <file>]\n"
         << "  openfmod-bank pack-fsb5 <output.fsb> [--format pcm16|float|vorbis] [--quality 30] <input1.wav> [input2.wav ...]\n"
         << "  openfmod-bank pack-strings <input.json> <output.strings.bank> [--version 140] [--bank-guid {guid}]\n"
         << "  openfmod-bank pack-bank <manifest.json> <output.bank> [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}] [--master-bus-guid {guid}] [--no-master-bus-path]\n"
@@ -881,13 +887,43 @@ std::vector<OpenFmod::Bank::CatalogEntry> parseCatalogJson(std::string_view json
     throw OpenFmod::FormatError("Catalog JSON root must be an array or object");
 }
 
+// Takes `--key` and `--key-file`. A key file holds nothing but the key; one final
+// line break is ignored.
+bool readKeyOption(int argc, char** argv, int& i, std::string& key) {
+    const std::string_view arg = argv[i];
+    if (arg == "--key") {
+        key = std::string(requireOptionValue(argc, argv, i, arg));
+    } else if (arg == "--key-file") {
+        key = readFile(utf8Path(requireOptionValue(argc, argv, i, arg)));
+        if (!key.empty() && key.back() == '\n') key.pop_back();
+        if (!key.empty() && key.back() == '\r') key.pop_back();
+    } else {
+        return false;
+    }
+    if (key.empty()) throw std::runtime_error("The sound bank key is empty");
+    return true;
+}
+
 int cmdInspect(int argc, char** argv) {
-    if (argc != 3) {
+    if (argc < 3) {
         printUsage();
         return 2;
     }
-    const std::string bytes = readFile(utf8Path(argv[2]));
+    std::string key;
+    for (int i = 3; i < argc; ++i) {
+        if (!readKeyOption(argc, argv, i, key)) {
+            throw std::runtime_error("Unknown inspect option: " + std::string(argv[i]));
+        }
+    }
+    std::string bytes = readFile(utf8Path(argv[2]));
+    const bool isBank = bytes.substr(0, 4) == "RIFF";
+    if (!key.empty() || !isBank) bytes = OpenFmod::Bank::DecryptSounds(bytes, key);
     std::cout << OpenFmod::Bank::InspectBank(bytes) << '\n';
+    // The rest of an encrypted bank is plain, so report the sounds after printing it.
+    bool encrypted = false;
+    try { encrypted = isBank && OpenFmod::Bank::HasEncryptedSounds(bytes); }
+    catch (const OpenFmod::FormatError&) {} // Damaged: the output says so.
+    if (encrypted) throw std::runtime_error("A sound bank is encrypted or damaged: its key is needed (--key or --key-file)");
     return 0;
 }
 
@@ -902,9 +938,12 @@ int cmdUnpack(int argc, char** argv) {
     bool nativeRate = false;
     std::optional<std::size_t> onlyBank;
     std::optional<std::size_t> limit;
+    std::string key;
     for (int i = 4; i < argc; ++i) {
         const std::string_view arg = argv[i];
-        if (arg == "--native-rate") {
+        if (readKeyOption(argc, argv, i, key)) {
+            continue;
+        } else if (arg == "--native-rate") {
             nativeRate = true;
         } else if (arg == "--rate") {
             targetRate = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--rate");
@@ -919,7 +958,7 @@ int cmdUnpack(int argc, char** argv) {
         }
     }
 
-    const std::string bytes = readFile(inputPath);
+    const std::string bytes = OpenFmod::Bank::DecryptSounds(readFile(inputPath), key);
     std::vector<OpenFmod::Sound::Bank> banks;
     if (bytes.size() >= 4 && bytes.substr(0, 4) == "FSB5") {
         banks.push_back(OpenFmod::Sound::ReadBank(bytes));
@@ -1140,6 +1179,437 @@ int cmdPatchBank(int argc, char** argv) {
         << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(patchedSubBank.Codec))
         << ",\"samples\":" << patchedSubBank.Samples.size()
         << ",\"verified_frames\":" << totalDecodedFrames << "}\n";
+    std::cout << out.str();
+    return 0;
+}
+
+// ---- extract and rebuild ----
+
+constexpr const char* kManifestName = "manifest.json";
+
+const JsonParser::Value* findField(const JsonParser::Value& object, std::string_view name) {
+    for (const auto& [key, value] : object.Obj) {
+        if (key == name) return &value;
+    }
+    return nullptr;
+}
+
+const JsonParser::Value& requireField(const JsonParser::Value& object, const char* name, JsonParser::Value::Kind kind) {
+    const auto* value = findField(object, name);
+    if (!value || value->Type != kind) {
+        throw OpenFmod::FormatError(std::string("Manifest field '") + name + "' is missing or has the wrong type");
+    }
+    return *value;
+}
+
+std::string hashAudio(const OpenFmod::Sound::SampleInput& audio) {
+    // Hash what the file sounds like, so that saving it again unchanged, even with
+    // other WAV chunks or a wider sample format, does not count as a change.
+    std::string content;
+    content.reserve(8 + audio.Samples.size() * 4);
+    appendU32Le(content, audio.Rate);
+    appendU32Le(content, audio.Channels);
+    for (const float value : audio.Samples) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        appendU32Le(content, bits);
+    }
+    return OpenFmod::Binary::FormatHex(OpenFmod::Binary::Md5(content));
+}
+
+// A file name for the sample that is safe on every system and not in `used` yet.
+std::string chooseFileName(const std::string& name, std::size_t index, std::set<std::string>& used) {
+    std::string base = name.empty() ? "sound_" + std::to_string(index) : sanitizeName(name);
+    constexpr std::size_t kMaxLength = 120;
+    if (base.size() > kMaxLength) base.resize(kMaxLength);
+    const auto lower = [](std::string text) {
+        for (char& ch : text) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        return text;
+    };
+    static const std::set<std::string> kReserved{"con", "prn", "aux", "nul"};
+    const std::string device = lower(base.substr(0, base.find('.')));
+    const bool isPort = device.size() == 4 && (device.substr(0, 3) == "com" || device.substr(0, 3) == "lpt");
+    if (base.front() == '.' || kReserved.count(device) || isPort) base.insert(base.begin(), '_');
+    std::string result = base;
+    for (std::size_t suffix = 2; !used.insert(lower(result)).second; ++suffix) {
+        result = base + '_' + std::to_string(suffix);
+    }
+    return result + ".wav";
+}
+
+// The folder's file that a manifest names. Rejects anything outside the folder.
+fs::path resolveInside(const fs::path& folder, const std::string& name) {
+    const fs::path relative = utf8Path(name);
+    bool inside = !relative.empty() && !relative.has_root_path()
+        && std::find(relative.begin(), relative.end(), fs::path("..")) == relative.end();
+    fs::path result;
+    if (inside) {
+        const fs::path root = fs::canonical(folder);
+        result = fs::weakly_canonical(root / relative); // Follows links.
+        inside = std::mismatch(root.begin(), root.end(), result.begin(), result.end()).first == root.end();
+    }
+    if (!inside) throw OpenFmod::FormatError("The manifest names a file outside its folder: " + name);
+    return result;
+}
+
+void appendFloatJson(std::ostringstream& out, float value) {
+    out << std::setprecision(std::numeric_limits<float>::max_digits10) << value;
+}
+
+int cmdExtract(int argc, char** argv) {
+    if (argc < 4) {
+        printUsage();
+        return 2;
+    }
+    const fs::path inputPath = utf8Path(argv[2]);
+    const fs::path folder = utf8Path(argv[3]);
+    bool isFloat = false;
+    bool force = false;
+    std::string key;
+    for (int i = 4; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (readKeyOption(argc, argv, i, key)) {
+            continue;
+        } else if (arg == "--format") {
+            const auto format = requireOptionValue(argc, argv, i, arg);
+            if (format != "pcm16" && format != "float") {
+                throw std::runtime_error("Unsupported --format (expected pcm16 or float): " + std::string(format));
+            }
+            isFloat = format == "float";
+        } else if (arg == "--force") {
+            force = true;
+        } else {
+            throw std::runtime_error("Unknown extract option: " + std::string(arg));
+        }
+    }
+    const fs::path manifestPath = folder / kManifestName;
+    if (!force && fs::exists(manifestPath)) {
+        throw std::runtime_error("The folder already holds an extracted bank; --force overwrites it: " + pathToUtf8(folder));
+    }
+
+    std::string bytes = readFile(inputPath);
+    const std::string hash = OpenFmod::Binary::FormatHex(OpenFmod::Binary::Md5(bytes));
+    const OpenFmod::Bank::SoundEditor editor(std::move(bytes), key);
+    OpenFmod::Sound::Vorbis::SetupRegistry registry;
+    std::size_t total = 0;
+
+    std::ostringstream manifest;
+    manifest.imbue(std::locale::classic());
+    manifest << "{\n  \"format\": \"openfmod-bank-folder\",\n  \"version\": 1,\n  \"input\": "
+        << jsonEscape(pathToUtf8(inputPath.filename()))
+        << ",\n  \"input_md5\": " << jsonEscape(hash) << ",\n  \"banks\": [";
+    for (std::size_t b = 0; b < editor.Count(); ++b) {
+        const auto& bank = editor.Get(b);
+        const std::string directory = "bank" + std::to_string(b);
+        std::set<std::string> used;
+        manifest << (b ? "," : "") << "\n    {\"index\": " << b << ", \"codec\": "
+            << jsonEscape(OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(bank.GetCodec())))
+            << ", \"samples\": [";
+        for (std::size_t s = 0; s < bank.Count(); ++s) {
+            const auto& sample = bank.Get(s);
+            const std::string name = directory + '/' + chooseFileName(sample.Name, s, used);
+            const auto pcm = OpenFmod::Sound::DecodeSample(sample, &registry);
+            const fs::path path = folder / utf8Path(name);
+            writeFile(path, isFloat ? encodeWavFloat32(pcm, sample.Rate, sample.Channels)
+                                    : encodeWavPcm16(pcm, sample.Rate, sample.Channels));
+            manifest << (s ? "," : "") << "\n      {\"index\": " << s
+                << ", \"name\": " << jsonEscape(sample.Name)
+                << ", \"file\": " << jsonEscape(name)
+                << ", \"rate\": " << sample.Rate
+                << ", \"channels\": " << sample.Channels
+                << ", \"frames\": " << sample.Frames
+                << ", \"peak\": ";
+            if (const auto peak = bank.GetPeak(s)) appendFloatJson(manifest, *peak);
+            else manifest << "null";
+            manifest << ", \"loop\": ";
+            if (sample.Repeat) {
+                manifest << "{\"begin\": " << sample.Repeat->Begin << ", \"end\": " << sample.Repeat->End << '}';
+            } else {
+                manifest << "null";
+            }
+            manifest << ", \"cues\": [";
+            for (std::size_t c = 0; c < sample.Cues.size(); ++c) {
+                manifest << (c ? ", " : "") << "{\"frame\": " << sample.Cues[c].Frame
+                    << ", \"name\": " << jsonEscape(sample.Cues[c].Name) << '}';
+            }
+            manifest << "], \"audio_md5\": " << jsonEscape(hashAudio(readWav(path))) << '}';
+            ++total;
+        }
+        manifest << "\n    ]}";
+    }
+    manifest << "\n  ]\n}\n";
+    // Written last: a folder with a manifest is complete.
+    writeFile(manifestPath, manifest.str());
+
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"input\":" << jsonEscape(pathToUtf8(inputPath))
+        << ",\"output_dir\":" << jsonEscape(pathToUtf8(folder))
+        << ",\"manifest\":" << jsonEscape(pathToUtf8(manifestPath))
+        << ",\"banks\":" << editor.Count()
+        << ",\"samples\":" << total << "}\n";
+    std::cout << out.str();
+    return 0;
+}
+
+OpenFmod::Sound::CodecId parseSoundCodec(const std::string& name) {
+    for (std::uint32_t codec = 1; codec <= static_cast<std::uint32_t>(OpenFmod::Sound::CodecId::Opus); ++codec) {
+        const auto id = static_cast<OpenFmod::Sound::CodecId>(codec);
+        if (name != OpenFmod::Sound::CodecName(codec) && !(name == "float" && id == OpenFmod::Sound::CodecId::PcmFloat)) continue;
+        if (OpenFmod::Sound::CanEncode(id)) return id;
+        break;
+    }
+    throw std::runtime_error("Cannot encode codec (expected vorbis, pcm16, float, pcm8, pcm24, pcm32, or fadpcm): " + name);
+}
+
+struct RebuildOptions {
+    std::optional<OpenFmod::Sound::CodecId> Codec;
+    int Quality = 30;
+    bool NoLoops = false;
+    bool NoCues = false;
+    bool NoNames = false;
+    bool NoPeaks = false;
+};
+
+struct RebuildReport {
+    std::size_t Kept = 0;
+    std::size_t Edited = 0; // Metadata only.
+    std::size_t Replaced = 0;
+    std::size_t Added = 0;
+    std::size_t Removed = 0;
+    std::size_t Converted = 0;
+    std::vector<std::string> Warnings;
+};
+
+// Bring one sample's name, loop, cues and peak to what the manifest says. A field
+// that is not there, or equals `before`, leaves the sample alone.
+bool applyMetadata(OpenFmod::Sound::BankEditor& bank, std::size_t index, const JsonParser::Value& entry,
+                   const OpenFmod::Sound::Sample& before, std::optional<float> peakBefore, const RebuildOptions& options) {
+    using Kind = JsonParser::Value::Kind;
+    bool changed = false;
+    std::string name = before.Name;
+    if (const auto* field = findField(entry, "name")) {
+        if (field->Type != Kind::String) throw OpenFmod::FormatError("Manifest field 'name' must be a string");
+        name = field->Str;
+    }
+    if (options.NoNames) name.clear();
+    if (name != before.Name) {
+        bank.SetName(index, name);
+        changed = true;
+    }
+
+    auto loop = before.Repeat;
+    if (const auto* field = findField(entry, "loop")) {
+        loop.reset();
+        if (field->Type == Kind::Object) {
+            loop = OpenFmod::Sound::Loop{jsonNumberToU32(requireField(*field, "begin", Kind::Number).NumVal, "begin"),
+                jsonNumberToU32(requireField(*field, "end", Kind::Number).NumVal, "end")};
+        } else if (field->Type != Kind::Null) {
+            throw OpenFmod::FormatError("Manifest field 'loop' must be null or an object with 'begin' and 'end'");
+        }
+    }
+    if (options.NoLoops) loop.reset();
+    if (loop.has_value() != before.Repeat.has_value()
+        || (loop && (loop->Begin != before.Repeat->Begin || loop->End != before.Repeat->End))) {
+        bank.SetLoop(index, loop);
+        changed = true;
+    }
+
+    auto cues = before.Cues;
+    if (findField(entry, "cues")) {
+        cues.clear();
+        for (const auto& cue : requireField(entry, "cues", Kind::Array).Arr) {
+            cues.push_back({jsonNumberToU32(requireField(cue, "frame", Kind::Number).NumVal, "frame"),
+                requireField(cue, "name", Kind::String).Str});
+        }
+    }
+    if (options.NoCues) cues.clear();
+    if (!std::equal(cues.begin(), cues.end(), before.Cues.begin(), before.Cues.end(),
+            [](const auto& a, const auto& b) { return a.Frame == b.Frame && a.Name == b.Name; })) {
+        bank.SetCues(index, std::move(cues));
+        changed = true;
+    }
+
+    auto peak = peakBefore;
+    if (const auto* field = findField(entry, "peak")) {
+        if (field->Type == Kind::Null) peak.reset();
+        else peak = jsonNumberToFloat(requireField(entry, "peak", Kind::Number).NumVal, "peak");
+    }
+    if (options.NoPeaks) peak.reset();
+    if (peak != peakBefore) {
+        bank.SetPeak(index, peak);
+        changed = true;
+    }
+    return changed;
+}
+
+// FMOD 2.1.7 and 2.2.33 both refuse to open such banks.
+void warnAboutCodec(OpenFmod::Sound::CodecId codec, std::vector<std::string>& warnings) {
+    using OpenFmod::Sound::CodecId;
+    if (codec == CodecId::Vorbis || codec == CodecId::Pcm16 || codec == CodecId::Fadpcm) return;
+    warnings.push_back(std::string("FMOD's own runtime does not open ")
+        + OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(codec)) + " sound banks; use vorbis, fadpcm or pcm16 for a game that has it");
+}
+
+// Apply one manifest bank to `bank`, whose original state is `before` (null for a new bank).
+void rebuildBank(OpenFmod::Sound::BankEditor& bank, const OpenFmod::Sound::BankEditor* before,
+                 const JsonParser::Value& value, const fs::path& folder, const RebuildOptions& options, RebuildReport& report) {
+    using Kind = JsonParser::Value::Kind;
+    const auto& entries = requireField(value, "samples", Kind::Array).Arr;
+    const std::size_t originalCount = before ? before->Count() : 0;
+    std::vector<bool> present(originalCount, false);
+    std::size_t next = 0;
+    std::size_t existing = 0;
+    for (const auto& entry : entries) {
+        if (entry.Type != Kind::Object) throw OpenFmod::FormatError("Manifest samples must be objects");
+        const auto* field = findField(entry, "index");
+        if (!field || field->Type == Kind::Null) continue;
+        const auto index = static_cast<std::size_t>(jsonNumberToU32(requireField(entry, "index", Kind::Number).NumVal, "index"));
+        if (&entry - entries.data() != static_cast<std::ptrdiff_t>(existing) || index < next || index >= originalCount) {
+            throw OpenFmod::FormatError("Manifest samples with an 'index' must keep their order and come before new ones, which have none");
+        }
+        present[index] = true;
+        next = index + 1;
+        ++existing;
+    }
+
+    std::size_t position = 0;
+    for (std::size_t index = 0; index < originalCount; ++index) {
+        if (!present[index]) continue;
+        const auto& entry = entries[position++];
+        const auto& original = before->Get(index);
+        const auto audio = readWav(resolveInside(folder, requireField(entry, "file", Kind::String).Str));
+        const auto* hash = findField(entry, "audio_md5");
+        const bool replaced = !hash || hash->Type != Kind::String || hash->Str != hashAudio(audio);
+        if (replaced) {
+            bank.Replace(index, {audio.Rate, audio.Channels, audio.Samples});
+            const auto& sample = bank.Get(index);
+            if (std::uint64_t{sample.Frames} * original.Rate != std::uint64_t{original.Frames} * sample.Rate) {
+                report.Warnings.push_back("Sample " + std::to_string(index) + " (" + original.Name + ") had "
+                    + std::to_string(original.Frames) + " frames at " + std::to_string(original.Rate) + " Hz and has "
+                    + std::to_string(sample.Frames) + " at " + std::to_string(sample.Rate)
+                    + " Hz. Event timelines are not changed, so an event can cut it short or run on in silence");
+            }
+        }
+        const bool edited = applyMetadata(bank, index, entry, original, before->GetPeak(index), options);
+        if (replaced) ++report.Replaced;
+        else if (bank.GetCodec() != before->GetCodec()) ++report.Converted;
+        else if (edited) ++report.Edited;
+        else ++report.Kept;
+    }
+    for (std::size_t index = originalCount; index-- > 0;) {
+        if (present[index]) continue;
+        bank.Remove(index);
+        ++report.Removed;
+    }
+    for (; position < entries.size(); ++position) {
+        const auto& entry = entries[position];
+        auto audio = readWav(resolveInside(folder, requireField(entry, "file", Kind::String).Str));
+        // The reader gives silence a peak of 1.
+        if (std::all_of(audio.Samples.begin(), audio.Samples.end(), [](float v) { return v == 0.0f; })) audio.Peak = 0.0f;
+        const auto index = bank.Add(audio);
+        const auto added = bank.Get(index);
+        applyMetadata(bank, index, entry, added, bank.GetPeak(index), options);
+        ++report.Added;
+    }
+}
+
+int cmdRebuild(int argc, char** argv) {
+    if (argc < 5) {
+        printUsage();
+        return 2;
+    }
+    using Kind = JsonParser::Value::Kind;
+    const fs::path inputPath = utf8Path(argv[2]);
+    const fs::path folder = utf8Path(argv[3]);
+    const fs::path outputPath = utf8Path(argv[4]);
+    RebuildOptions options;
+    std::string key;
+    for (int i = 5; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (readKeyOption(argc, argv, i, key)) continue;
+        else if (arg == "--format") options.Codec = parseSoundCodec(std::string(requireOptionValue(argc, argv, i, arg)));
+        else if (arg == "--quality") options.Quality = parseStrictInt(requireOptionValue(argc, argv, i, arg), "--quality");
+        else if (arg == "--no-loops") options.NoLoops = true;
+        else if (arg == "--no-cues") options.NoCues = true;
+        else if (arg == "--no-names") options.NoNames = true;
+        else if (arg == "--no-peaks") options.NoPeaks = true;
+        else throw std::runtime_error("Unknown rebuild option: " + std::string(arg));
+    }
+    if (fs::exists(outputPath) && fs::equivalent(inputPath, outputPath)) {
+        throw std::runtime_error("The output would overwrite the original bank: " + pathToUtf8(outputPath));
+    }
+
+    const std::string manifestText = readFile(folder / kManifestName);
+    const auto manifest = JsonParser(manifestText).Parse();
+    if (requireField(manifest, "format", Kind::String).Str != "openfmod-bank-folder"
+        || requireField(manifest, "version", Kind::Number).NumVal != 1.0) {
+        throw OpenFmod::FormatError("Not a manifest of openfmod-bank extract");
+    }
+    const std::string bytes = readFile(inputPath);
+    if (requireField(manifest, "input_md5", Kind::String).Str != OpenFmod::Binary::FormatHex(OpenFmod::Binary::Md5(bytes))) {
+        throw OpenFmod::FormatError("The folder was extracted from another bank than " + pathToUtf8(inputPath));
+    }
+
+    const OpenFmod::Bank::SoundEditor before(bytes, key);
+    auto editor = before;
+    const auto& banks = requireField(manifest, "banks", Kind::Array).Arr;
+    if (banks.size() < before.Count()) throw OpenFmod::FormatError("The manifest lacks a sound bank of the original");
+    RebuildReport report;
+    for (std::size_t b = 0; b < banks.size(); ++b) {
+        const auto* index = findField(banks[b], "index");
+        const bool isNew = !index || index->Type == Kind::Null;
+        if (isNew != (b >= before.Count()) || (!isNew && (index->Type != Kind::Number || index->NumVal != static_cast<double>(b)))) {
+            throw OpenFmod::FormatError("Manifest sound banks with an 'index' must keep their order and come before new ones, which have none");
+        }
+        const auto& codec = requireField(banks[b], "codec", Kind::String).Str;
+        if (isNew) editor.Add(options.Codec ? *options.Codec : parseSoundCodec(codec));
+        auto& bank = editor.Get(b);
+        bank.Quality = options.Quality;
+        if (options.Codec) bank.Convert(*options.Codec);
+        else if (codec != OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(bank.GetCodec()))) bank.Convert(parseSoundCodec(codec));
+        if (isNew || bank.GetCodec() != before.Get(b).GetCodec()) warnAboutCodec(bank.GetCodec(), report.Warnings);
+        rebuildBank(bank, isNew ? nullptr : &before.Get(b), banks[b], folder, options, report);
+    }
+
+    const std::string output = editor.Write();
+
+    // Verify the result: kept samples hold their original bytes, and the others decode.
+    const OpenFmod::Bank::SoundEditor verified(output, key);
+    OpenFmod::Sound::Vorbis::SetupRegistry registry;
+    for (std::size_t b = 0; b < verified.Count(); ++b) {
+        for (std::size_t s = 0; s < verified.Get(b).Count(); ++s) {
+            const auto& sample = verified.Get(b).Get(s);
+            const auto origin = editor.Get(b).GetOrigin(s);
+            if (origin && before.Get(b).GetCodec() == editor.Get(b).GetCodec()
+                && before.Get(b).Get(*origin).Data == sample.Data) continue;
+            if (OpenFmod::Sound::DecodeSample(sample, &registry).size() != std::size_t{sample.Frames} * sample.Channels) {
+                throw OpenFmod::FormatError("A rebuilt sample does not decode to its full length");
+            }
+        }
+    }
+    writeFile(outputPath, output);
+
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"input\":" << jsonEscape(pathToUtf8(inputPath))
+        << ",\"output\":" << jsonEscape(pathToUtf8(outputPath))
+        << ",\"bytes\":" << output.size()
+        << ",\"identical\":" << (output == bytes ? "true" : "false")
+        << ",\"banks\":" << verified.Count()
+        << ",\"kept\":" << report.Kept
+        << ",\"edited\":" << report.Edited
+        << ",\"replaced\":" << report.Replaced
+        << ",\"converted\":" << report.Converted
+        << ",\"added\":" << report.Added
+        << ",\"removed\":" << report.Removed
+        << ",\"warnings\":[";
+    for (std::size_t i = 0; i < report.Warnings.size(); ++i) {
+        if (i) out << ',';
+        out << jsonEscape(report.Warnings[i]);
+        std::cerr << "openfmod-bank warning: " << report.Warnings[i] << '\n';
+    }
+    out << "]}\n";
     std::cout << out.str();
     return 0;
 }
@@ -1659,6 +2129,8 @@ int main(int argc, char** argv) {
         const std::string command = argv[1];
         if (command == "inspect") return cmdInspect(argc, argv);
         if (command == "unpack") return cmdUnpack(argc, argv);
+        if (command == "extract") return cmdExtract(argc, argv);
+        if (command == "rebuild") return cmdRebuild(argc, argv);
         if (command == "pack-fsb5") return cmdPackFsb5(argc, argv);
         if (command == "pack-strings") return cmdPackStrings(argc, argv);
         if (command == "pack-bank") return cmdPackBank(argc, argv);
