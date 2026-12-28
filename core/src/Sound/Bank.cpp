@@ -96,7 +96,11 @@ Bank ReadBank(std::string_view bytes) {
         }
         result.Samples.push_back(std::move(sample));
     }
-    headers.Finish();
+    // Without a name table the headers themselves are padded to align the data.
+    const auto padding = headers.Read(headers.Remaining());
+    if (padding.size() >= 32 || padding.find_first_not_of('\0') != std::string_view::npos) {
+        throw FormatError("Unexpected data after the sample headers");
+    }
     offsets.push_back(data.size());
     Binary::Reader nameOffsets(names);
     if (!names.empty() && count > names.size() / 4) throw FormatError("Truncated sample name table");

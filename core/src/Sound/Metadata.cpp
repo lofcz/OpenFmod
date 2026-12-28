@@ -1,7 +1,6 @@
 #include "OpenFmod/Sound/Metadata.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include <cmath>
-#include <string>
 namespace OpenFmod::Sound {
 void ReadMetadata(Sample& sample, std::uint32_t type, std::string_view bytes) {
     Binary::Reader reader(bytes);
@@ -30,6 +29,13 @@ void ReadMetadata(Sample& sample, std::uint32_t type, std::string_view bytes) {
             sample.Cues.push_back(std::move(cue));
         }
         break;
+    case 5: // Sync points without names.
+        while (reader.Remaining()) {
+            const auto frame = static_cast<std::uint32_t>(reader.Unsigned(4));
+            if (frame > sample.Frames) throw FormatError("Sample cue outside sample range");
+            sample.Cues.push_back({frame, {}});
+        }
+        break;
     case 11: {
         sample.VorbisSetup = static_cast<std::uint32_t>(reader.Unsigned(4));
         const auto size = reader.Unsigned(4);
@@ -43,8 +49,15 @@ void ReadMetadata(Sample& sample, std::uint32_t type, std::string_view bytes) {
         sample.Peak = reader.Float();
         if (!std::isfinite(sample.Peak) || sample.Peak < 0) throw FormatError("Invalid sample peak");
         break;
-    default:
-        throw FormatError("Unsupported sample metadata type: " + std::to_string(type));
+    case 14: {
+        // Layers of the channels that the header counts.
+        const auto layers = reader.Unsigned(4);
+        if (!layers || !sample.Channels || layers > 255 / sample.Channels) throw FormatError("Invalid sample layer count");
+        sample.Channels *= static_cast<std::uint32_t>(layers);
+        break;
+    }
+    default: // Setup of other codecs, or unknown. No codec that is decoded here needs it.
+        return;
     }
     reader.Finish();
 }
