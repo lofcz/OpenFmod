@@ -30,6 +30,9 @@ public:
     Bank::Guid LoadBank(Project project);
     void SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache);
     void SetPcmCache(std::shared_ptr<IPcmCache> cache);
+    /// Needs no render lock: it may run beside Render, CreateInstance and the
+    /// events, which then call the caches set above from their own threads.
+    /// Only loading, unloading or exchanging banks must wait until it returns.
     void PrepareBank(const Bank::Guid& bank, bool decodeCompressed = false);
     void UnloadBank(const Bank::Guid& bank);
     void ExchangeSamples(Library& prepared, const Bank::Guid& bank);

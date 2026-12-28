@@ -5,6 +5,7 @@
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Audio/PcmSource.hpp"
 #include <vorbis/vorbisenc.h>
+#include <chrono>
 #include <cmath>
 #include <future>
 #include <stdexcept>
@@ -177,6 +178,31 @@ void CheckVorbis() {
         if (vorbis_info_blocksize(&state.Info, 0) != setup.Short || vorbis_info_blocksize(&state.Info, 1) != setup.Long) {
             throw std::runtime_error("Low-rate setup has other block sizes");
         }
+    }
+    // A thread that searches a setup must not keep others from ready ones.
+    {
+        struct WaitingCache final : OpenFmod::Sound::Vorbis::ISetupCache {
+            std::promise<void> Entered;
+            std::promise<void> Released;
+            bool Waited = true;
+            std::shared_ptr<const OpenFmod::Sound::Vorbis::Headers> Read(std::uint32_t rate, std::uint32_t, std::uint32_t) override {
+                if (rate == 8000) {
+                    Entered.set_value();
+                    Waited = Released.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+                }
+                return {};
+            }
+            void Write(std::uint32_t, std::uint32_t, std::uint32_t, const OpenFmod::Sound::Vorbis::Headers&) override {}
+        };
+        auto cache = std::make_shared<WaitingCache>();
+        OpenFmod::Sound::Vorbis::SetupRegistry registry;
+        registry.SetCache(cache);
+        const auto ready = registry.Prepare(11025, 1, 971305882);
+        auto searching = std::async(std::launch::async, [&] { return registry.Prepare(8000, 1, 971305882); });
+        cache->Entered.get_future().wait();
+        const auto same = registry.Prepare(11025, 1, 971305882) == ready;
+        cache->Released.set_value();
+        if (!searching.get() || !same || !cache->Waited) throw std::runtime_error("Searching a Vorbis setup blocked a ready one");
     }
     {
         OpenFmod::Sound::Sample emptyChannels;

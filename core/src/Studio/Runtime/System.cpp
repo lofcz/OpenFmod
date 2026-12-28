@@ -14,7 +14,8 @@ Bank::Guid System::LoadBank(Project project) {
 void System::SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache) { context->Sources.SetVorbisSetupCache(std::move(cache)); }
 void System::SetPcmCache(std::shared_ptr<IPcmCache> cache) { context->Sources.SetPcmCache(std::move(cache)); }
 void System::PrepareBank(const Bank::Guid& bank, bool decodeCompressed) {
-    for (const auto& wave : context->Resources.GetProject(bank)->Sources.Waves) context->Sources.Prepare(wave.first, decodeCompressed);
+    const auto project = context->Resources.GetProject(bank);
+    for (const auto& wave : project->Sources.Waves) context->Sources.Prepare(wave.first, decodeCompressed);
 }
 void System::UnloadBank(const Bank::Guid& bank) {
     context->Resources.GetProject(bank);

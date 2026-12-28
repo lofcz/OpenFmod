@@ -9,6 +9,8 @@
 #include "../Data/Writer.hpp"
 #include "../Data/Bank.hpp"
 #include <vorbis/vorbisenc.h>
+#include <chrono>
+#include <future>
 #include <stdexcept>
 #include <cmath>
 #include "OpenFmod/Audio/PcmSource.hpp"
@@ -443,6 +445,37 @@ void CheckProject() {
             if (cache->Reads != readsBeforeInvalidate || cache->Writes != writesBeforeInvalidate + 1) {
                 throw std::runtime_error("SourceLibrary::Invalidate did not bypass stale PCM cache");
             }
+
+            // System::PrepareBank must not keep a mixer waiting while it decodes.
+            struct WaitingCache final : public IPcmCache {
+                OpenFmod::Bank::Guid Slow{};
+                std::promise<void> Entered;
+                std::promise<void> Released;
+                bool Waited = true;
+                std::shared_ptr<const OpenFmod::Audio::PcmData> Read(const OpenFmod::Bank::Guid& wave, const OpenFmod::Audio::Format&) override {
+                    if (wave == Slow) {
+                        Entered.set_value();
+                        Waited = Released.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+                    }
+                    return {};
+                }
+                void Write(const OpenFmod::Bank::Guid&, const OpenFmod::Audio::PcmData&) override {}
+            };
+            auto waiting = std::make_shared<WaitingCache>();
+            waiting->Slow = coldWave;
+            System shared(48000);
+            shared.SetPcmCache(waiting);
+            shared.LoadBank(makeVorbisBank(1.0f, -1.0f));
+            shared.GetContext().Sources.Prepare(warmWave);
+            auto preparing = std::async(std::launch::async, [&] { shared.PrepareBank(cacheBank); });
+            waiting->Entered.get_future().wait();
+            checkSignalSign(*shared.GetContext().Sources.Create(warmWave), 1.0f, testFrames);
+            std::vector<float> block(2048);
+            shared.Render(block.data(), block.size() / 2);
+            waiting->Released.set_value();
+            preparing.get();
+            if (!waiting->Waited) throw std::runtime_error("PrepareBank blocked a prepared sound while decoding");
+            checkSignalSign(*shared.GetContext().Sources.Create(coldWave), -1.0f, testFrames);
         }
     }
 

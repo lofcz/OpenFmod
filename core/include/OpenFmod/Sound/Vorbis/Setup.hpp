@@ -25,6 +25,8 @@ private:
     std::mutex mutex;
     std::map<std::array<std::uint32_t, 3>, std::shared_ptr<const Headers>> headers;
     std::map<std::array<std::uint32_t, 2>, int> positions;
+    // Apart from the mutex above, which is held while a setup is searched.
+    std::mutex decoderMutex;
     std::map<std::array<std::uint32_t, 3>, std::shared_ptr<const DecoderSetup>> decoders;
 };
 }

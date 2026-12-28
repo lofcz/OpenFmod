@@ -4,6 +4,7 @@
 #include "OpenFmod/Studio/Project/IPcmCache.hpp"
 #include "OpenFmod/Audio/PcmSource.hpp"
 #include "OpenFmod/Sound/Vorbis/Setup.hpp"
+#include <mutex>
 #include <set>
 namespace OpenFmod::Studio {
 class SourceLibrary {
@@ -20,9 +21,11 @@ private:
         std::shared_ptr<const Sound::Sample> Sample;
         std::shared_ptr<const Audio::PcmData> Pcm;
     };
-    std::shared_ptr<IPcmCache> cache;
     const Library& library;
     std::shared_ptr<class VorbisStreams> streams;
+    // Guards what follows, but is not held while a sample is decoded.
+    std::mutex mutex;
+    std::shared_ptr<IPcmCache> cache;
     std::map<Bank::Guid, Decoded> decoded;
     std::set<Bank::Guid> invalidated;
     std::map<Bank::Guid, std::uint64_t> cacheRevisions;

@@ -6,40 +6,46 @@ SourceLibrary::SourceLibrary(const Library& library)
     : library(library), streams(std::make_shared<VorbisStreams>()) {}
 void SourceLibrary::SetVorbisSetupCache(std::shared_ptr<Sound::Vorbis::ISetupCache> cache) { streams->setup->SetCache(std::move(cache)); }
 void SourceLibrary::SetPcmCache(std::shared_ptr<IPcmCache> cache) {
+    const std::lock_guard lock(mutex);
     if (!decoded.empty()) throw FormatError("Cannot change PCM cache after decoding");
     this->cache = std::move(cache);
 }
 std::shared_ptr<const Audio::PcmData> SourceLibrary::prepareDecoded(const Bank::Guid& wave, std::shared_ptr<const Sound::Sample> sample) {
     const auto sampleRevision = library.GetSampleRevision(wave);
-    const auto cachedRevisionIt = cacheRevisions.find(wave);
-    const std::uint64_t cachedRevision = cachedRevisionIt == cacheRevisions.end() ? 0 : cachedRevisionIt->second;
-    bool bypassCache = invalidated.count(wave) != 0 || sampleRevision != cachedRevision;
-    auto found = decoded.find(wave);
-    if (found != decoded.end() && found->second.Sample != sample) {
-        decoded.erase(found);
-        found = decoded.end();
-        bypassCache = true;
+    bool bypassCache = false;
+    std::shared_ptr<IPcmCache> storage;
+    {
+        const std::lock_guard lock(mutex);
+        const auto found = decoded.find(wave);
+        if (found != decoded.end() && found->second.Sample == sample) return found->second.Pcm;
+        const auto cachedRevisionIt = cacheRevisions.find(wave);
+        const std::uint64_t cachedRevision = cachedRevisionIt == cacheRevisions.end() ? 0 : cachedRevisionIt->second;
+        bypassCache = found != decoded.end() || invalidated.count(wave) != 0 || sampleRevision != cachedRevision;
+        storage = cache;
     }
-    if (found == decoded.end()) {
-        const Audio::Format format{sample->Rate, sample->Channels, sample->Frames};
-        if (!format.Rate || !format.Channels || !format.Frames) throw FormatError("Invalid PCM source format");
-        auto data = (cache && !bypassCache) ? cache->Read(wave, format) : nullptr;
-        if (!data) {
-            auto fresh = std::make_shared<Audio::PcmData>();
-            fresh->Layout = format;
-            fresh->Samples = Sound::DecodeSample(*sample, streams->setup.get());
-            if (cache) cache->Write(wave, *fresh);
-            data = std::move(fresh);
-        }
-        if (data->Layout.Rate != format.Rate || data->Layout.Channels != format.Channels || data->Layout.Frames != format.Frames
-            || data->Samples.size() / format.Channels != format.Frames || data->Samples.size() % format.Channels != 0) {
-            throw FormatError("PCM cache returned an incompatible sample");
-        }
-        found = decoded.emplace(wave, Decoded{std::move(sample), std::move(data)}).first;
+    const Audio::Format format{sample->Rate, sample->Channels, sample->Frames};
+    if (!format.Rate || !format.Channels || !format.Frames) throw FormatError("Invalid PCM source format");
+    auto data = (storage && !bypassCache) ? storage->Read(wave, format) : nullptr;
+    if (!data) {
+        auto fresh = std::make_shared<Audio::PcmData>();
+        fresh->Layout = format;
+        fresh->Samples = Sound::DecodeSample(*sample, streams->setup.get());
+        if (storage) storage->Write(wave, *fresh);
+        data = std::move(fresh);
+    }
+    if (data->Layout.Rate != format.Rate || data->Layout.Channels != format.Channels || data->Layout.Frames != format.Frames
+        || data->Samples.size() / format.Channels != format.Frames || data->Samples.size() % format.Channels != 0) {
+        throw FormatError("PCM cache returned an incompatible sample");
+    }
+    const std::lock_guard lock(mutex);
+    auto& entry = decoded[wave];
+    // Another thread may have been first. Its copy is in use already.
+    if (entry.Sample != sample) {
+        entry = Decoded{std::move(sample), std::move(data)};
         invalidated.erase(wave);
         cacheRevisions[wave] = sampleRevision;
     }
-    return found->second.Pcm;
+    return entry.Pcm;
 }
 void SourceLibrary::Prepare(const Bank::Guid& wave, bool decodeCompressed) {
     auto sample = library.Retain<Sound::Sample>(wave);
@@ -68,8 +74,11 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     auto sample = library.Retain<Sound::Sample>(wave);
     const auto owner = library.GetOwner<Sound::Sample>(wave);
     const auto mode = owner->Sources.Waves.at(wave).Mode;
-    if (const auto found = decoded.find(wave); found != decoded.end() && found->second.Sample == sample)
-        return std::make_unique<Audio::PcmSource>(found->second.Pcm);
+    {
+        const std::lock_guard lock(mutex);
+        if (const auto found = decoded.find(wave); found != decoded.end() && found->second.Sample == sample)
+            return std::make_unique<Audio::PcmSource>(found->second.Pcm);
+    }
     if (sample->Codec != static_cast<std::uint32_t>(Sound::CodecId::Vorbis)) {
         return std::make_unique<Audio::PcmSource>(prepareDecoded(wave, std::move(sample)));
     }
@@ -84,10 +93,12 @@ std::unique_ptr<Audio::IAudioSource> SourceLibrary::Create(const Bank::Guid& wav
     throw FormatError("Invalid sound loading mode");
 }
 void SourceLibrary::Invalidate(const Bank::Guid& wave) {
+    const std::lock_guard lock(mutex);
     decoded.erase(wave);
     invalidated.insert(wave);
 }
 void SourceLibrary::PruneDecoded() {
+    const std::lock_guard lock(mutex);
     for (auto entry = decoded.begin(); entry != decoded.end();) {
         if (!library.Contains<Sound::Sample>(entry->first)) {
             entry = decoded.erase(entry);
