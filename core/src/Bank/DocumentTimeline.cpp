@@ -4,6 +4,7 @@
 #include "DocumentShape.hpp"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 namespace OpenFmod::Bank {
