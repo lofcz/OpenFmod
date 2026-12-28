@@ -37,6 +37,12 @@ void CheckSnapshot() {
     if (std::abs(attenuated + 18) > 0.0001f) throw std::runtime_error("Incorrect additive volume snapshot");
     const auto muted = volume.Resolve(0, {{0, -80, 50, false}});
     if (std::abs(muted + 6.0206f) > 0.0001f) throw std::runtime_error("Volume snapshots must blend linear amplitudes");
+    // Measured with FMOD 2.1.7: a volume blends as a gain whatever its mapping, other values blend along theirs.
+    const Mapping decibels({1}, {{-42, -80}, {-32, -40}, {-20, -20}, {0, 0}, {10, 10}});
+    if (std::abs(SnapshotResolver(AutomationType::Volume, &decibels).Resolve(-3, {{0, -35, 100, true}}) + 38) > 0.001f
+        || std::abs(SnapshotResolver(AutomationType::Volume, &decibels).Resolve(-3, {{0, -40, 50, false}}) + 8.8988f) > 0.001f) throw std::runtime_error("Volume snapshot went through its mapping");
+    const Mapping frequency({2}, {{0, 10}, {1, 100}, {2, 1000}, {3, 10000}});
+    if (std::abs(SnapshotResolver(AutomationType::Normal, &frequency).Resolve(10000, {{0, 100, 50, false}}) - 1000) > 0.01f) throw std::runtime_error("Snapshot value did not blend along its mapping");
     const auto replaced = normal.Resolve(10, {{0, 20, 50, false, SnapshotResolution::Replace},
         {0, 40, 50, false, SnapshotResolution::Replace}});
     if (replaced != 27.5f) throw std::runtime_error("Incorrect ordered snapshot replacement");

@@ -11,6 +11,8 @@ struct SnapshotContribution {
     SnapshotResolution Resolution{SnapshotResolution::Average};
     bool operator==(const SnapshotContribution& other) const;
 };
+// Blends volumes as gains, and other values along the curve of their mapping, as
+// FMOD does: halfway between 500 and 22000 Hz is halfway on the dial.
 class SnapshotResolver {
 public:
     explicit SnapshotResolver(AutomationType type, const Mapping* mapping = nullptr);

@@ -18,15 +18,13 @@ SnapshotResolver::SnapshotResolver(AutomationType type, const Mapping* mapping) 
 }
 float SnapshotResolver::toLinear(float value) const {
     if (!std::isfinite(value)) throw FormatError("Nonfinite snapshot value");
-    if (type != AutomationType::Volume) return value;
-    if (mapping) value = mapping->Transform(value);
-    return VolumeGain(value);
+    if (type == AutomationType::Volume) return VolumeGain(value);
+    return mapping ? mapping->Inverse(value) : value;
 }
 float SnapshotResolver::fromLinear(float value) const {
     if (!std::isfinite(value)) throw FormatError("Snapshot result overflow");
-    if (type != AutomationType::Volume) return value;
-    value = value > 0 ? 20 * std::log10(value) : -80;
-    return mapping ? mapping->Inverse(value) : value;
+    if (type == AutomationType::Volume) return value > 0 ? 20 * std::log10(value) : -80;
+    return mapping ? mapping->Transform(value) : value;
 }
 float SnapshotResolver::Resolve(float base, const std::vector<SnapshotContribution>& values) const {
     float result = toLinear(base);
