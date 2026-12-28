@@ -186,6 +186,28 @@ void checkRoundTrip() {
     }
 }
 
+void checkNewSound() {
+    writeWav("horn.wav", 9000, 0.11);
+    const auto add = "add-event " + at("one.bank") + ' ' + at("horn.bank") + " --path event:/Horn";
+    run(add, false);
+    run(add + " --sample one --wav " + at("horn.wav"), false);
+    run(add + " --wav " + at("horn.wav") + " --name blast --like event:/One");
+    const auto bytes = read(directory / "horn.bank");
+    const auto after = sources(bytes);
+    const auto before = read(directory / "one.bank");
+    require(after.Banks.at(0).Samples.size() == 3 && after.Banks[0].Samples[2].Name == "blast"
+        && after.Banks[0].Samples[0].Data == sources(before).Banks[0].Samples[0].Data, "Sample not added");
+    OpenFmod::Studio::System system(48000, 1);
+    system.LoadBank(bytes);
+    const auto event = system.CreateInstance(system.FindId("event:/Horn"));
+    event->Start();
+    std::vector<float> output(4800 * 2);
+    system.Render(output.data(), 4800);
+    double energy = 0;
+    for (const auto value : output) energy += std::abs(value);
+    require(energy > 1, "The event of a new sample is silent");
+}
+
 void checkKeys() {
     auto bank = read(directory / "one.bank");
     const auto range = OpenFmod::Bank::ReadSoundRanges(bank, OpenFmod::Bank::ReadContainer(bank)).at(0);
@@ -216,6 +238,7 @@ int main(int count, char** arguments) {
         fs::create_directories(directory);
         checkMasterBus();
         checkRoundTrip();
+        checkNewSound();
         checkKeys();
         fs::remove_all(directory);
     } catch (const std::exception& error) {

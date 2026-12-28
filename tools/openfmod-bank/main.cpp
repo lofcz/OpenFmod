@@ -555,7 +555,7 @@ void printUsage() {
         << "  openfmod-bank patch-bank <input.bank> <bank_index> <replacement.fsb> <output.bank>\n"
         << "  openfmod-bank export-project <input.bank> [--strings <input.strings.bank>]\n"
         << "  openfmod-bank edit-bank <input.bank> <operations.json> <output.bank> [--strings <input.strings.bank>] [--strings-out <output.strings.bank>] [--with <other.bank> ...]\n"
-        << "  openfmod-bank add-event <input.bank> <output.bank> --path <event:/...> --sample <name|index|bank:index> [--output <bus:/...|{guid}>] [--like <event:/...|{guid}>] [--looped] [--volume <dB>] [--strings ... --strings-out ...] [--with <other.bank> ...]\n"
+        << "  openfmod-bank add-event <input.bank> <output.bank> --path <event:/...> (--sample <name|index|bank:index> | --wav <file.wav> [--name <sample>] [--sound-bank <idx>] [--quality 30]) [--output <bus:/...|{guid}>] [--like <event:/...|{guid}>] [--looped] [--volume <dB>] [--strings ... --strings-out ...] [--with <other.bank> ...]\n"
         << "  openfmod-bank render --bank <b1.bank> [--bank <b2.bank> ...] --event <event:/...|{guid}> --out <out.wav> [--duration 3.0] [--param name=value ...] [--seed 1] [--mix-block 0] [--rate 48000] [--format pcm16|float]\n";
 }
 
@@ -1997,13 +1997,13 @@ struct BankEditFiles {
     }
 };
 
-int applyBankEdit(const BankEditFiles& files, std::string_view operations) {
+int applyBankEdit(const BankEditFiles& files, std::string input, std::string_view operations) {
     if (files.Strings.empty() && !files.StringsOutput.empty()) {
         throw std::runtime_error("--strings-out needs --strings");
     }
     std::optional<OpenFmod::Bank::Document> strings;
     if (!files.Strings.empty()) strings.emplace(readFile(files.Strings));
-    OpenFmod::Bank::DocumentEditor editor(OpenFmod::Bank::Document(readFile(files.Input)), std::move(strings));
+    OpenFmod::Bank::DocumentEditor editor(OpenFmod::Bank::Document(std::move(input)), std::move(strings));
     const std::string results = OpenFmod::Bank::ApplyOperations(editor, operations);
 
     std::vector<std::string> others;
@@ -2055,7 +2055,26 @@ int cmdEditBank(int argc, char** argv) {
     }
     files.Input = paths[0];
     files.Output = paths[2];
-    return applyBankEdit(files, readFile(paths[1]));
+    return applyBankEdit(files, readFile(files.Input), readFile(paths[1]));
+}
+
+// Adds a WAV to the bank as a new sample and returns its "bank:sample" index.
+std::string addSample(std::string& bank, const fs::path& wav, const std::string& name, std::optional<std::size_t> soundBank, int quality) {
+    OpenFmod::Bank::SoundEditor sounds(std::move(bank));
+    std::size_t index = 0;
+    if (soundBank) {
+        index = *soundBank;
+    } else {
+        while (index < sounds.Count() && !OpenFmod::Sound::CanEncode(sounds.Get(index).GetCodec())) ++index;
+        if (index == sounds.Count()) sounds.Add(OpenFmod::Sound::CodecId::Vorbis);
+    }
+    auto& target = sounds.Get(index);
+    target.Quality = quality;
+    auto audio = readWav(wav);
+    if (!name.empty()) audio.Name = name;
+    const auto sample = target.Add(audio);
+    bank = sounds.Write();
+    return std::to_string(index) + ':' + std::to_string(sample);
 }
 
 int cmdAddEvent(int argc, char** argv) {
@@ -2063,6 +2082,10 @@ int cmdAddEvent(int argc, char** argv) {
     std::vector<fs::path> paths;
     std::string eventPath;
     std::string sample;
+    fs::path wav;
+    std::string sampleName;
+    std::optional<std::size_t> soundBank;
+    int quality = 30;
     std::string output;
     std::string like;
     std::optional<double> volume;
@@ -2072,6 +2095,10 @@ int cmdAddEvent(int argc, char** argv) {
         if (files.Accept(arg, argc, argv, i)) continue;
         if (arg == "--path") eventPath = std::string(requireOptionValue(argc, argv, i, arg));
         else if (arg == "--sample") sample = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--wav") wav = utf8Path(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--name") sampleName = std::string(requireOptionValue(argc, argv, i, arg));
+        else if (arg == "--sound-bank") soundBank = parseStrictUnsigned<std::size_t>(requireOptionValue(argc, argv, i, arg), "--sound-bank");
+        else if (arg == "--quality") quality = parseStrictInt(requireOptionValue(argc, argv, i, arg), "--quality");
         else if (arg == "--output") output = std::string(requireOptionValue(argc, argv, i, arg));
         else if (arg == "--like") like = std::string(requireOptionValue(argc, argv, i, arg));
         else if (arg == "--volume") volume = parseStrictDouble(requireOptionValue(argc, argv, i, arg), "--volume");
@@ -2079,12 +2106,14 @@ int cmdAddEvent(int argc, char** argv) {
         else if (arg.substr(0, 2) == "--") throw std::runtime_error("Unknown add-event option: " + std::string(arg));
         else paths.push_back(utf8Path(arg));
     }
-    if (paths.size() != 2 || eventPath.empty() || sample.empty()) {
+    if (paths.size() != 2 || eventPath.empty() || sample.empty() == wav.empty()) {
         printUsage();
         return 2;
     }
     files.Input = paths[0];
     files.Output = paths[1];
+    std::string input = readFile(files.Input);
+    if (!wav.empty()) sample = addSample(input, wav, sampleName, soundBank, quality);
 
     // A number, two of them with a colon, or a name.
     std::string wave;
@@ -2116,7 +2145,7 @@ int cmdAddEvent(int argc, char** argv) {
         if (!output.empty()) operations += ",{\"op\":\"set-event\",\"event\":\"$event\",\"output\":" + jsonEscape(output) + '}';
         operations += ']';
     }
-    return applyBankEdit(files, operations);
+    return applyBankEdit(files, std::move(input), operations);
 }
 }
 

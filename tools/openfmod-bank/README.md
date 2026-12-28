@@ -160,12 +160,16 @@ Objects are named by path, by GUID in braces, or as `$name` after an earlier ope
 | `add-automation`, `set-automation`, `remove-automation` | `target`, `property` (volume, pitch, fade, start_offset), `parameter` (else the timeline), `points` (`position`, `value` in dB, semitones, percent or 0 to 1, `tension`, `interpolation`) |
 
 ### 10. `add-event`
-Adds an event that plays a sample of the bank. `--like` clones an event first, with its mix, limits and distances, and replaces what is on its timeline.
+Adds an event that plays a sample of the bank, or a WAV that it first adds as a new sample (`--wav` instead of `--sample`; `--name`, `--quality` and `--sound-bank` as needed). `--like` clones an event first, with its mix, limits and distances, and replaces what is on its timeline.
 
 ```bash
 openfmod-bank add-event <input.bank> <output.bank> --path event:/Mod/Horn --sample horn_01 \
   [--output bus:/SFX] [--like event:/SFX/Bell] [--looped] [--volume -3] \
   --strings Master.strings.bank --strings-out Master.new.strings.bank [--with <other.bank> ...]
+
+# A new sound and its event in one step
+openfmod-bank add-event Sounds.bank Sounds.new.bank --path event:/Mod/Horn --wav horn.wav --like event:/SFX/Bell \
+  --strings Master.strings.bank --strings-out Master.new.strings.bank
 ```
 
 ### 11. `extract`
@@ -189,7 +193,7 @@ Edits:
 - **Audio:** overwrite a WAV. Length, sample rate and channel count may change. The sample keeps its name, loop and cues, which must fit the new length, and its peak is measured anew. Event timelines are not changed; a warning names samples whose duration did.
 - **Metadata:** change `name`, `loop` (`{"begin", "end"}`, both included, or `null`), `cues` or `peak` in the manifest. `rate`, `channels` and `frames` only inform.
 - **New sample:** append an entry with a `file` and no `index` after the others. It is encoded with the codec of its sound bank.
-- **New sound bank:** append `{"codec": "fadpcm", "samples": [...]}` without an `index` to `banks`, for samples that need another codec. No wave refers to new samples yet.
+- **New sound bank:** append `{"codec": "fadpcm", "samples": [...]}` without an `index` to `banks`, for samples that need another codec. Give new samples an event with `add-event --sample <name>` or `edit-bank`.
 - **Removal:** delete a sample's entry. This fails while a wave of the bank uses it. Waves follow samples that move.
 - **Codec:** `--format`, or another `codec` in the manifest, encodes all samples of a sound bank again, from the original where the WAV did not change. FMOD's own runtime opens `vorbis`, `fadpcm` and `pcm16` banks, but not the other formats.
 
