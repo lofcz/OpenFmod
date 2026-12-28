@@ -133,10 +133,10 @@ std::vector<TimelineMarkerEvent> EventState::ConsumeMarkers() {
     return result;
 }
 void EventState::Update() {
-    if (cutTick && *cutTick <= Context->Clock.GetTick()) return Stop(true);
     const bool wasPaused = pausedAt.has_value();
     if (wasPaused) applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
+    if (cutTick && *cutTick <= clockTick()) return Stop(true);
     if (wasPaused && Transport && needsPrepare) return;
     const auto clock = clockTick();
     const auto delta = clock - updated;
@@ -170,8 +170,12 @@ void EventState::Update() {
     }
     if (Timeline) Parameters.SetTempo(TempoAt(Timeline->Definition.Tempo, Position), Position);
     collectMarkers(now);
+    const bool prepared = !needsPrepare;
     applyHolds();
     if (pausedAt || State == PlaybackState::Stopped) return;
+    // A pause can end at the tick at which it begins. The transport was laid
+    // down only that far, so whether the event goes on is not known yet.
+    if (prepared && needsPrepare && Transport) return;
     if (jump && clock >= jump->Tick) return Seek(jump->Position);
     updateCursors(now);
     sampleBlock();
@@ -212,10 +216,10 @@ void EventState::Update() {
 std::optional<std::uint64_t> EventState::NextBoundary() const {
     if (State == PlaybackState::Stopped) return {};
     std::optional<std::uint64_t> next;
-    if (!holdChanges.empty()) next = holdChanges.front().Tick;
+    if (!holdChanges.empty() && !busFrozen) next = holdChanges.front().Tick;
     const auto until = [&](std::uint64_t tick) { next = std::min(next.value_or(tick), tick); };
-    if (cutTick) until(*cutTick);
     if (pausedAt) return next;
+    if (cutTick) until(Context->Clock.GetTick() + *cutTick - clockTick());
     if (held()) {
         until(Context->Clock.GetTick() + heldUntil - clockTick());
         return next;

@@ -11,6 +11,7 @@ class EventState : public IEventControl {
 public:
     EventState(std::shared_ptr<RuntimeContext> context, const Bank::Guid& event, std::shared_ptr<EventRouting> parent, std::optional<Bank::Guid> input, EventCreationProfile* profile);
     void Start(const SoundStart& position);
+    // Without `immediate` a pause holds the stop up as it does the event itself.
     void Stop(bool immediate);
     float StealPriority(StealingMode mode) const;
     float EntryPriority(StealingMode mode);
@@ -18,9 +19,11 @@ public:
     bool MixPrepared{};
     // Freezes the event at once, as a paused bus does.
     void SetPaused(bool value);
-    // Pauses the event itself. Like a start it takes the delay of the event.
+    // Pauses the event itself. Like a start it takes the delay of the event. It
+    // may come before a start, and lasts through a stop and the start after it.
     void Hold(bool value);
-    std::uint32_t GetPosition() const { return holding ? heldPosition : Position; }
+    bool IsHolding() const { return holding; }
+    std::uint32_t GetPosition() const { return holding && State != PlaybackState::Stopped ? heldPosition : Position; }
     std::vector<TimelineMarkerEvent> ConsumeMarkers();
     std::size_t BufferedSpanCount() const { return spans.size(); }
     std::size_t BufferedCursorCount() const { return cursors.size(); }
@@ -67,12 +70,16 @@ private:
     std::optional<std::uint64_t> pausedAt;
     std::uint64_t pausedTicks{};
     std::uint64_t clockTick() const { return pausedAt.value_or(Context->Clock.GetTick()) - pausedTicks; }
-    void start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride = {});
+    // A seek continues: the envelopes of the event and its snapshot run on.
+    void start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride = {}, bool continuing = false);
     void freeze();
     void applyVirtual();
     void applyHolds();
     struct HoldChange { std::uint64_t Tick; bool Value; };
     std::deque<HoldChange> holdChanges;
+    // The delays of the event's own pause stand still while its bus is paused.
+    std::uint64_t busFrozenAt{};
+    std::uint64_t holdClock() const;
     std::uint32_t heldPosition{};
     bool holding{};
     bool heldFrozen{};
@@ -107,7 +114,9 @@ private:
     void initializeMix();
     // Envelopes and oscillators of the event run with its timeline, so its
     // pitch speeds them up.
-    double mixMilliseconds() const { return (heldElapsed + elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
+    double mixOrigin{};
+    double snapshotOrigin{};
+    double mixMilliseconds() const { return mixOrigin + (heldElapsed + elapsed + static_cast<double>(clockTick() - updated) * timelineRate) / 48; }
     void updateMix(const AutomationInput& input, double milliseconds);
     // Mix blocks are counted from the start of the outermost event.
     std::uint64_t blockOrigin{};
@@ -135,7 +144,7 @@ private:
     bool ending{};
     bool fading{};
     // Stopped without a fade. It sounds until 64 frames before the next mix
-    // block, where FMOD's next update would find it.
+    // block, where FMOD's next update would find it, on the event's own clock.
     std::optional<std::uint64_t> cutTick;
     // FMOD lays the timeline down 440 ms ahead, once per mix block. A transition
     // is decided by the parameters of that moment, not by those of its own time.

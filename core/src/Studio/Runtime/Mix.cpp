@@ -42,7 +42,7 @@ void EventState::sampleBlock() {
         const auto blockMix = std::max(0.0, nowMix - static_cast<double>(lag) * timelineRate / 48);
         sampledMixMilliseconds = std::max(sampledMixMilliseconds, blockMix);
         const auto elapsedTicks = clockTick() - started;
-        const auto blockSnap = static_cast<double>(elapsedTicks > lag ? elapsedTicks - lag : 0) / 48;
+        const auto blockSnap = snapshotOrigin + static_cast<double>(elapsedTicks > lag ? elapsedTicks - lag : 0) / 48;
         sampledSnapshotMilliseconds = std::max(sampledSnapshotMilliseconds, blockSnap);
         sampledLocalTick = localTick();
         sampledCursors.clear();

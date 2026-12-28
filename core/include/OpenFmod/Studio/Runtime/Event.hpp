@@ -22,7 +22,8 @@ public:
     // Moves a playing event. It plays on where it is for the delay of a start.
     void Seek(std::uint32_t ticks);
     // The event plays on for the delay of a start, and waits as long again when
-    // it goes on. A paused bus freezes its events at once instead.
+    // it goes on. A paused bus freezes its events at once instead. It may be
+    // called before a start, and stays in force until it is called again.
     void SetPaused(bool paused);
     void Stop(bool immediate) override;
     void End(bool cutOff) override;

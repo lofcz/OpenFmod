@@ -1707,4 +1707,149 @@ void CheckEvent() {
                 throw std::runtime_error("Group Bus Virtualize did not un-virtualize remaining instances");
             }
         }
-    }}
+    }
+    // What FMOD 2.1.7 does with pauses, stops and seeks that overlap.
+    {
+        const auto fading = [&](std::uint32_t mode, float attack = 0) {
+            auto project = makeBaseProject();
+            const Bank::Guid modulator{95};
+            Envelope envelope{};
+            envelope.Initial = attack ? -80.f : 0.f;
+            envelope.AttackMilliseconds = attack;
+            envelope.Final = -80;
+            envelope.ReleaseMilliseconds = 200;
+            project.Modulators[modulator].Definition = {modulator, {3}, 0, 0, envelope};
+            Property volume{};
+            volume.Id = 0;
+            volume.Modulators = {modulator};
+            project.Buses.at({3}).Properties.emplace(0, volume);
+            project.Events.at({5}).Definition.SchedulingMode = mode;
+            return project;
+        };
+        const auto sounding = [](System& system, std::size_t frames) {
+            std::vector<float> output(2 * frames);
+            system.Render(output.data(), frames);
+            return std::count_if(output.begin(), output.end(), [](float value) { return value != 0; }) / 2;
+        };
+        // At 1000 Hz a mix block of 10 frames gives a delay of 20.
+        const auto prepare = [&](System& system, Project project, std::uint32_t block) {
+            system.SetMixBlock(block);
+            system.LoadBank(std::move(project));
+            system.SetProgrammerSoundFactory(makeTone(1000, 5000));
+            return system.CreateInstance({5});
+        };
+        {
+            System system(1000);
+            const auto instance = prepare(system, fading(1), 10);
+            instance->Start();
+            sounding(system, 30);
+            instance->GetDetails().SetPaused(true);
+            instance->Stop(false);
+            if (sounding(system, 300) != 0 || instance->GetState() != PlaybackState::Stopping)
+                throw std::runtime_error("A fading stop went through a paused bus");
+            instance->GetDetails().SetPaused(false);
+            if (sounding(system, 100) != 100 || !instance->IsPlaying()) throw std::runtime_error("The fade did not wait for its bus");
+            sounding(system, 150);
+            if (instance->IsPlaying()) throw std::runtime_error("The fade did not end after the pause of its bus");
+        }
+        {
+            System system(1000);
+            const auto instance = prepare(system, fading(1), 10);
+            instance->Start();
+            sounding(system, 30);
+            instance->SetPaused(true);
+            sounding(system, 30);
+            instance->Stop(false);
+            if (sounding(system, 300) != 0 || instance->GetState() != PlaybackState::Stopping)
+                throw std::runtime_error("A stop let a paused event go on");
+            instance->SetPaused(false);
+            if (sounding(system, 100) != 80) throw std::runtime_error("The fade of a paused event did not go on after its delay");
+        }
+        {
+            System system(1000);
+            const auto instance = prepare(system, makeBaseProject(), 100);
+            instance->Start();
+            sounding(system, 10);
+            instance->SetPaused(true);
+            instance->Stop(false);
+            if (sounding(system, 100) != 0 || instance->GetState() != PlaybackState::Stopping)
+                throw std::runtime_error("The end of a mix block came during a pause");
+            instance->SetPaused(false);
+            if (sounding(system, 100) != 36 || instance->IsPlaying()) throw std::runtime_error("A paused event did not end with its mix block");
+        }
+        {
+            System system(1000);
+            const auto instance = prepare(system, fading(1), 10);
+            instance->SetPaused(true);
+            instance->Start();
+            if (sounding(system, 100) != 0 || !instance->IsPlaying() || instance->GetTimelinePosition() != 0)
+                throw std::runtime_error("A pause before the start was lost");
+            instance->Start();
+            if (sounding(system, 100) != 0) throw std::runtime_error("A second start ended a pause");
+            instance->Stop(true);
+            instance->Start();
+            if (sounding(system, 100) != 0) throw std::runtime_error("A stop ended a pause");
+            instance->SetPaused(false);
+            // The first frame of a clip fades in from zero.
+            if (sounding(system, 50) != 29) throw std::runtime_error("An event that started paused did not wait once");
+        }
+        {
+            System system(1000);
+            const auto instance = prepare(system, fading(1), 10);
+            instance->Start();
+            sounding(system, 30);
+            instance->SetPaused(true);
+            if (sounding(system, 5) != 5) throw std::runtime_error("A pause came before its delay");
+            instance->GetDetails().SetPaused(true);
+            if (sounding(system, 50) != 0) throw std::runtime_error("A paused bus sounded");
+            instance->GetDetails().SetPaused(false);
+            if (sounding(system, 50) != 15) throw std::runtime_error("The delay of a pause ran out while the bus was paused");
+        }
+        for (const bool pending : {false, true}) {
+            System system(1000);
+            const auto instance = prepare(system, fading(pending ? 1 : 0), 10);
+            instance->Start();
+            sounding(system, 30);
+            if (pending) instance->Seek(4800);
+            instance->Stop(false);
+            sounding(system, 50);
+            if (!pending) instance->Seek(4800);
+            if (instance->GetState() != PlaybackState::Stopping) throw std::runtime_error("A seek revived a stopping event");
+            sounding(system, 100);
+            if (!instance->IsPlaying()) throw std::runtime_error("A seek cut a fade off");
+            sounding(system, 70);
+            if (instance->IsPlaying()) throw std::runtime_error("A seek started a fade again");
+        }
+        {
+            System system(1000);
+            const auto instance = prepare(system, fading(0, 100), 0);
+            instance->Start();
+            sounding(system, 200);
+            instance->Seek(0);
+            std::vector<float> output(2 * 70);
+            system.Render(output.data(), 70);
+            if (output.back() < 0.99f) throw std::runtime_error("A seek started the attack of an event again");
+        }
+        {
+            // A pause that ends at once, just where the timeline reaches a sustain point.
+            auto project = makeBaseProject();
+            const Bank::Guid timeline{96}, marker{97};
+            auto& model = project.Timelines[timeline];
+            model.Definition.Id = timeline;
+            model.Definition.Markers.push_back({marker, 480, "end", 0});
+            model.Definition.SustainPoints.push_back({480, Condition(std::string_view{})});
+            auto& definition = project.Events.at({5}).Definition;
+            definition.Instruments.clear();
+            definition.Timeline = timeline;
+            definition.SchedulingMode = 1;
+            System system(1000);
+            const auto instance = prepare(system, std::move(project), 5);
+            instance->Start();
+            sounding(system, 10);
+            instance->SetPaused(true);
+            instance->SetPaused(false);
+            sounding(system, 30);
+            if (instance->GetState() != PlaybackState::Sustaining) throw std::runtime_error("A pause without length ended an event at its sustain point");
+        }
+    }
+}

@@ -67,19 +67,26 @@ AutomationInput EventState::Input() const {
 }
 void EventState::Start(const SoundStart& position) {
     reachedMarkers.clear();
-    start(position, false, false);
+    // One that is paused waits its delay when it goes on, not before that too.
+    if (holding) start(position, true, false, 0);
+    else start(position, false, false);
 }
-void EventState::start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride) {
+void EventState::start(const SoundStart& position, bool startHolding, bool startBusFrozen, std::optional<std::uint64_t> delayOverride, bool continuing) {
     if (!Available) throw FormatError("Event bank has been unloaded");
     if (!std::isfinite(position.OffsetPercent) || position.OffsetPercent < 0 || position.OffsetPercent > 100 || position.Repeats < -1) throw FormatError("Invalid event start position");
+    const bool releasing = continuing && State == PlaybackState::Stopping;
+    mixOrigin = continuing ? mixMilliseconds() : 0;
+    snapshotOrigin = continuing ? snapshotOrigin + static_cast<double>(clockTick() - started) / 48 : 0;
+    auto snapshot = continuing ? std::move(Snapshot) : nullptr;
     Stop(true);
+    holding = false;
     actions.clear();
     spans.clear();
     cursors.clear();
     automationCursor = {};
     controllerOverrides.clear();
     ending = false;
-    fading = false;
+    fading = releasing;
     jump.reset();
     cutTick.reset();
     plans.clear();
@@ -97,8 +104,7 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     Position = plannedPosition = sampledPosition = static_cast<std::uint32_t>(offset);
     if (!nested) blockOrigin = Context->Clock.GetTick();
     sampledBlock.reset();
-    sampledMixMilliseconds = 0;
-    sampledSnapshotMilliseconds = 0;
+    if (!continuing) sampledMixMilliseconds = sampledSnapshotMilliseconds = 0;
     sampledLocalTick = started;
     sampledCursors.clear();
     if (Timeline) {
@@ -118,13 +124,14 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
             const auto target = static_cast<std::uint64_t>(Position) + tick - now;
             return tick + TempoGrid(Timeline->Definition.Tempo).Quantize(target, static_cast<QuantizationMode>(mode), interval) - target;
         }, [this](const auto& trigger, const auto& instrument) { return instrumentFrame(trigger, instrument); });
-    if (Model->Definition.Snapshot != Bank::Guid{}) {
+    if (continuing) Snapshot = std::move(snapshot);
+    else if (Model->Definition.Snapshot != Bank::Guid{}) {
         Snapshot = std::make_unique<SnapshotInstance>(Context->Resources, Model->Definition.Snapshot, *Bindings, [this] { return Context->Random(); });
         Snapshot->SetIntensity(Intensity);
     }
-    if (!MixPrepared) initializeMix();
+    if (!continuing && !MixPrepared) initializeMix();
     MixPrepared = false;
-    State = PlaybackState::Playing;
+    State = releasing ? PlaybackState::Stopping : PlaybackState::Playing;
     bool parentPaused = false;
     bool parentSilent = false;
     if (Routing && Routing->Parent) {
@@ -142,6 +149,7 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
         heldPosition = Position;
     }
     busFrozen = startBusFrozen;
+    busFrozenAt = Context->Clock.GetTick();
     parentFrozen = parentPaused;
     freeze();
     Virtual = false;
@@ -170,13 +178,16 @@ void EventState::start(const SoundStart& position, bool startHolding, bool start
     Update();
 }
 void EventState::Seek(std::uint32_t ticks) {
+    // An event that fades out goes on doing so from the new position. Without
+    // such a fade its instruments have ended and there is nothing to move.
+    if (State == PlaybackState::Stopping && !fading) return;
     SoundStart position;
     position.OffsetTicks = ticks;
     const auto delay = nested ? 0 : Context->GetStartDelay(Model->Definition.Id);
     if (holding) {
         // It moves at once and waits once more when it goes on.
         const bool frozen = busFrozen;
-        start(position, true, frozen, delay);
+        start(position, true, frozen, delay, true);
         return;
     }
     const auto due = jump && jump->Tick <= clockTick();
@@ -186,21 +197,27 @@ void EventState::Seek(std::uint32_t ticks) {
     }
     const bool frozen = busFrozen;
     const auto wait = held() ? heldUntil - clockTick() : 0;
-    start(position, false, frozen, wait);
+    start(position, false, frozen, wait, true);
 }
 void EventState::SetPaused(bool value) {
-    if (State == PlaybackState::Stopped) return;
+    if (State == PlaybackState::Stopped || busFrozen == value) return;
+    if (value) busFrozenAt = Context->Clock.GetTick();
+    else for (auto& change : holdChanges) change.Tick += Context->Clock.GetTick() - busFrozenAt;
     busFrozen = value;
+    if (!value) applyHolds();
     freeze();
 }
 void EventState::Hold(bool value) {
-    if (holding == value || State == PlaybackState::Stopped) return;
+    if (holding == value) return;
     holding = value;
+    if (State == PlaybackState::Stopped) return;
     heldPosition = Position;
-    holdChanges.push_back({Context->Clock.GetTick() + (nested ? 0 : Context->GetStartDelay(Model->Definition.Id)), value});
+    holdChanges.push_back({holdClock() + (nested ? 0 : Context->GetStartDelay(Model->Definition.Id)), value});
     applyHolds();
 }
+std::uint64_t EventState::holdClock() const { return busFrozen ? busFrozenAt : Context->Clock.GetTick(); }
 void EventState::applyHolds() {
+    if (busFrozen) return;
     while (!holdChanges.empty() && holdChanges.front().Tick <= Context->Clock.GetTick()) {
         heldFrozen = holdChanges.front().Value;
         holdChanges.pop_front();
@@ -231,28 +248,30 @@ void EventState::freeze() {
 }
 void EventState::Stop(bool immediate) {
     if (State == PlaybackState::Stopped || (!immediate && State == PlaybackState::Stopping)) return;
-    holdChanges.clear();
-    jump.reset();
-    holding = heldFrozen = busFrozen = false;
-    if (immediate) parentFrozen = false;
-    freeze();
+    const auto resume = [this] {
+        holdChanges.clear();
+        heldFrozen = busFrozen = parentFrozen = false;
+        freeze();
+    };
+    if (immediate) resume();
     const auto tick = clockTick();
     if (!immediate) for (auto& effect : EffectProperties) effect->Release(mixMilliseconds());
     if (!immediate && EventProperties) EventProperties->Release(mixMilliseconds());
     if (!immediate) Parameters.Release();
     if (!immediate) for (auto& entry : mix) entry.second->Release(mixMilliseconds());
-    if (Snapshot) Snapshot->Stop(immediate, static_cast<double>(tick - started) / 48);
+    if (Snapshot) Snapshot->Stop(immediate, snapshotOrigin + static_cast<double>(tick - started) / 48);
     // While the event's own levels fade, its timeline and instruments go on,
     // new ones included. Without such a fade the event ends with the next mix
     // block, whatever the envelopes of its instruments; only its snapshot may
     // still fade.
     fading = !immediate && !mixFinished(mixMilliseconds());
     cutTick.reset();
+    if (!fading) jump.reset();
     if (!immediate && !fading && (!Snapshot || !Snapshot->IsPlaying())) {
         const auto wait = nested || Context->MixBlock < 64 ? 0 : Context->MixBlock - 64;
         const auto ticks = static_cast<std::uint64_t>(wait) * 48000 / Context->SampleRate;
-        if (ticks) {
-            cutTick = Context->Clock.GetTick() + ticks;
+        if (ticks || (pausedAt && !nested)) {
+            cutTick = tick + ticks;
             State = PlaybackState::Stopping;
             return;
         }
@@ -266,8 +285,7 @@ void EventState::Stop(bool immediate) {
     }
     State = immediate ? PlaybackState::Stopped : PlaybackState::Stopping;
     if (immediate) {
-        parentFrozen = false;
-        freeze();
+        resume();
         Virtual = false;
         parentVirtual = false;
         applyVirtual();
