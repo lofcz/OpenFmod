@@ -45,6 +45,8 @@ void MultiPlayback::spawn(const AutomationInput& input, double milliseconds) {
     pendingStart.reset();
     next(input, milliseconds, offset);
     voices.emplace_back(milliseconds, std::move(child));
+    ++spawned;
+    if (scatter->HasSpawnLimit() && spawned >= scatter->SpawnTotal) emitting = false;
 }
 void MultiPlayback::scatterVoices(const AutomationInput& input, double milliseconds, double elapsed, float pitch) {
     // The spawn rate and pitch speed up the countdown to the next voice. They

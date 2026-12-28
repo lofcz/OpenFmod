@@ -10,15 +10,19 @@ struct WaveInstrument {
 };
 struct ScatterSettings {
     std::uint32_t MaxVoices{};
-    // 0 in most banks, 33 in one. Its meaning is unknown, so nothing uses it.
-    std::uint32_t Unknown{};
+    // Sounds to spawn before it ends. FMOD Studio allows up to 32; 0, 33 and
+    // greater values, depending on the version, stand for no limit.
+    std::uint32_t SpawnTotal{};
     float MinimumIntervalSeconds{};
     float MaximumIntervalSeconds{};
     std::uint32_t Mode{};
     // Percent. Automation can replace it through property 22.
     float SpawnRate{};
-    float MinimumDistance{};
-    float MaximumDistance{};
+    // Spawns on the beat instead of after an interval when the unit is set.
+    // Playback does not support that yet.
+    std::uint32_t QuantizationUnit{};
+    std::int32_t QuantizationMultiplier{};
+    bool HasSpawnLimit() const { return SpawnTotal && SpawnTotal <= 32; }
 };
 struct MultiInstrument {
     std::optional<ScatterSettings> Scatter;

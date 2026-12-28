@@ -16,17 +16,16 @@ InstrumentDefinition ReadInstrumentDefinition(std::string_view type, std::string
     } else if (type == "SPIB") {
         ScatterSettings scatter;
         scatter.MaxVoices = static_cast<std::uint32_t>(reader.Unsigned(4));
-        scatter.Unknown = static_cast<std::uint32_t>(reader.Unsigned(4));
+        scatter.SpawnTotal = static_cast<std::uint32_t>(reader.Unsigned(4));
         scatter.MinimumIntervalSeconds = reader.Float();
         scatter.MaximumIntervalSeconds = reader.Float();
         scatter.Mode = static_cast<std::uint32_t>(reader.Unsigned(4));
         scatter.SpawnRate = reader.Float();
-        scatter.MinimumDistance = reader.Float();
-        scatter.MaximumDistance = reader.Float();
+        scatter.QuantizationUnit = static_cast<std::uint32_t>(reader.Unsigned(4));
+        scatter.QuantizationMultiplier = static_cast<std::int32_t>(reader.Signed(4));
         if (!std::isfinite(scatter.MinimumIntervalSeconds) || !std::isfinite(scatter.MaximumIntervalSeconds) ||
             scatter.MinimumIntervalSeconds < 0 || scatter.MinimumIntervalSeconds > scatter.MaximumIntervalSeconds ||
-            !scatter.MaxVoices || !std::isfinite(scatter.SpawnRate) || scatter.SpawnRate < 0 ||
-            !std::isfinite(scatter.MinimumDistance) || !std::isfinite(scatter.MaximumDistance)) throw FormatError("Invalid scatter instrument settings");
+            !scatter.MaxVoices || !std::isfinite(scatter.SpawnRate) || scatter.SpawnRate < 0) throw FormatError("Invalid scatter instrument settings");
         result.Source = MultiInstrument{scatter};
     } else if (type == "SLNB") {
         const auto duration = reader.Float();

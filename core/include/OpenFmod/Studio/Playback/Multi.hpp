@@ -23,6 +23,7 @@ private:
     double spawnSpeed{};
     std::optional<double> lastSpawn;
     std::optional<SoundStart> pendingStart;
+    std::uint32_t spawned{};
     bool emitting{};
     const Library& library;
     std::shared_ptr<const Instrument> model;

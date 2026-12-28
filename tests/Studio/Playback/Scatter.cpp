@@ -43,6 +43,7 @@ struct Setup {
     // Added to the rate until this time.
     float LateRate{};
     float LateMilliseconds{};
+    bool Finishes{};
 };
 void play(const Setup& setup, Voices& voices, double duration, float parentPitch = 1) {
     Project project{};
@@ -73,7 +74,7 @@ void play(const Setup& setup, Voices& voices, double duration, float parentPitch
         [&](const auto&) { return std::make_unique<Voice>(voices); });
     playback.Start({}, {});
     for (voices.Now = 12.5; voices.Now <= duration; voices.Now += 12.5) playback.Update({}, voices.Now, 1, parentPitch);
-    if (!playback.IsPlaying()) throw std::runtime_error("Scatterer finished during its trigger");
+    if (playback.IsPlaying() == setup.Finishes) throw std::runtime_error(setup.Finishes ? "Scatterer goes on after its last sound" : "Scatterer finished during its trigger");
 }
 }
 void CheckScatter() {
@@ -200,6 +201,25 @@ void CheckScatter() {
         if (voices.Offsets.size() != 2 || voices.Offsets[0].OffsetTicks != 480 || voices.Offsets[0].OffsetPercent != 25.0f
             || voices.Offsets[1].OffsetTicks != 0 || voices.Offsets[1].OffsetPercent != 0.0f) {
             throw std::runtime_error("Scatterer lost pending start offset while SpawnRate was zero");
+        }
+    }
+    {
+        // It ends with the last of its sounds.
+        Setup setup;
+        setup.Scatter.SpawnTotal = 2;
+        setup.Finishes = true;
+        Voices voices;
+        voices.Length = 100;
+        play(setup, voices, 562.5);
+        require(voices.Starts, {0, 125}, "Scatterer spawned more than its total");
+        // No limit, whatever stands for it.
+        setup.Finishes = false;
+        for (const std::uint32_t total : {0u, 33u, 0x7fffffffu}) {
+            setup.Scatter.SpawnTotal = total;
+            Voices endless;
+            endless.Length = 100;
+            play(setup, endless, 4600);
+            if (endless.Starts.size() != 37) throw std::runtime_error("Unlimited scatterer stopped");
         }
     }
     {
