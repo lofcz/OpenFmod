@@ -84,6 +84,14 @@ std::optional<Resource> lookupResource(const Project& project, const ResourceKey
     }
     return std::nullopt;
 }
+std::string foldPath(std::string path) {
+    for (auto& letter : path) if (letter >= 'A' && letter <= 'Z') letter = static_cast<char>(letter - 'A' + 'a');
+    return path;
+}
+template<class TSpellings>
+auto findSpelling(TSpellings& spellings, const std::string& path) {
+    return std::lower_bound(spellings.begin(), spellings.end(), path, [](const auto& entry, const auto& value) { return entry.Path < value; });
+}
 bool isLegacy(const Project& project) { return project.Version == 134 || project.Version == 135; }
 template<class TVisitor>
 void visitResources(const Project& project, TVisitor visitor) {
@@ -126,9 +134,8 @@ Bank::Guid Library::Load(Project parsed) {
     // Everything that can fail comes before the first change to the library.
     decltype(projects) addedProject{{project->Id, project}};
     std::vector<std::pair<decltype(objects)::const_iterator, decltype(objects)::node_type>> addedObjects;
-    decltype(paths) addedPaths;
+    decltype(paths) changedPaths;
     std::vector<std::pair<Definitions*, Definitions>> sharedObjects;
-    std::vector<PathEntry*> usedPaths;
     visitResources(*project, [&](const Bank::Guid& id, const auto* resource) {
         const ResourceKey key{typeid(*resource), id};
         const Entry added{resource, project};
@@ -162,17 +169,26 @@ Bank::Guid Library::Load(Project parsed) {
         sharedObjects.emplace_back(&found->second, Definitions{loaded, revision + 1, std::move(shared)});
     });
     for (const auto& item : project->Catalog) {
-        const auto found = paths.find(item.Path);
-        auto& entry = found != paths.end() ? found->second : addedPaths.emplace(item.Path, PathEntry{item.Id}).first->second;
-        if (entry.Id != item.Id) throw FormatError("Conflicting bank resource path");
-        usedPaths.push_back(&entry);
+        const auto folded = foldPath(item.Path);
+        auto changed = changedPaths.find(folded);
+        if (changed == changedPaths.end()) {
+            const auto found = paths.find(folded);
+            changed = changedPaths.emplace(folded, found == paths.end() ? std::vector<PathEntry>{} : found->second).first;
+        }
+        auto& spellings = changed->second;
+        auto entry = findSpelling(spellings, item.Path);
+        if (entry == spellings.end() || entry->Path != item.Path) entry = spellings.insert(entry, PathEntry{item.Path, item.Id});
+        if (entry->Id != item.Id) throw FormatError("Conflicting bank resource path");
+        ++entry->Uses;
     }
     // From here on nodes only move, which neither allocates nor throws.
     projects.merge(addedProject);
     for (auto& [position, node] : addedObjects) objects.insert(position, std::move(node));
-    paths.merge(addedPaths);
     for (auto& [target, replacement] : sharedObjects) *target = std::move(replacement);
-    for (auto* path : usedPaths) ++path->Uses;
+    for (auto& [folded, spellings] : changedPaths) {
+        if (const auto found = paths.find(folded); found != paths.end()) found->second.swap(spellings);
+    }
+    paths.merge(changedPaths);
     ++revision;
     return project->Id;
 }
@@ -180,8 +196,12 @@ void Library::Unload(const Bank::Guid& id) {
     if (revision == std::numeric_limits<std::uint64_t>::max()) throw FormatError("Library revision overflow");
     const auto loaded = projects.find(id);
     if (loaded == projects.end()) throw FormatError("Cannot unload an unknown project");
-    // Nothing below allocates or throws. The identity may live in the project.
+    // The identity may live in the project.
     const auto project = loaded->second;
+    std::vector<std::string> folded;
+    folded.reserve(project->Catalog.size());
+    for (const auto& item : project->Catalog) folded.push_back(foldPath(item.Path));
+    // Nothing below allocates or throws.
     visitResources(*project, [&](const Bank::Guid& resourceId, const auto* resource) {
         const auto found = objects.find(ResourceKey{typeid(*resource), resourceId});
         auto& definitions = found->second;
@@ -195,9 +215,13 @@ void Library::Unload(const Bank::Guid& id) {
         definitions.Loaded = shared.front();
         if (shared.size() == 1) shared.clear();
     });
-    for (const auto& item : project->Catalog) {
-        const auto found = paths.find(item.Path);
-        if (!--found->second.Uses) paths.erase(found);
+    for (std::size_t index = 0; index < folded.size(); ++index) {
+        const auto found = paths.find(folded[index]);
+        auto& spellings = found->second;
+        const auto entry = findSpelling(spellings, project->Catalog[index].Path);
+        if (--entry->Uses) continue;
+        spellings.erase(entry);
+        if (spellings.empty()) paths.erase(found);
     }
     projects.erase(loaded);
     unloadRevision = ++revision;
@@ -273,13 +297,20 @@ std::shared_ptr<const Project> Library::GetProject(const Bank::Guid& id) const {
     return found->second;
 }
 Bank::Guid Library::FindId(const std::string& path) const {
-    const auto found = paths.find(path);
+    const auto found = paths.find(foldPath(path));
     if (found == paths.end()) throw FormatError("Unknown bank resource path: " + path);
-    return found->second.Id;
+    const auto& spellings = found->second;
+    const auto exact = findSpelling(spellings, path);
+    return exact != spellings.end() && exact->Path == path ? exact->Id : spellings.front().Id;
 }
 std::string Library::GetPath(const Bank::Guid& id) const {
-    for (const auto& [path, entry] : paths) if (entry.Id == id) return path;
-    throw FormatError("Resource path is not present in loaded string banks");
+    const std::string* result = nullptr;
+    for (const auto& [folded, spellings] : paths) {
+        for (const auto& entry : spellings) if (entry.Id == id && (!result || entry.Path < *result)) result = &entry.Path;
+        static_cast<void>(folded);
+    }
+    if (!result) throw FormatError("Resource path is not present in loaded string banks");
+    return *result;
 }
 const Library::Entry& Library::requireEntry(const ResourceKey& key) const {
     const auto found = objects.find(key);

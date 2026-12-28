@@ -15,6 +15,8 @@ public:
     void Unload(const Bank::Guid& id);
     void ExchangeSamples(Library& prepared, const Bank::Guid& id);
     std::shared_ptr<const Project> GetProject(const Bank::Guid& id) const;
+    /// Ignores the case of ASCII letters. Of several paths that differ in
+    /// nothing else, the exact one wins, then the first in byte order.
     Bank::Guid FindId(const std::string& path) const;
     std::string GetPath(const Bank::Guid& id) const;
     template<class TValue>
@@ -62,6 +64,7 @@ private:
         std::vector<Entry> Shared;
     };
     struct PathEntry {
+        std::string Path;
         Bank::Guid Id;
         std::size_t Uses{};
     };
@@ -71,7 +74,8 @@ private:
     const Entry& requireEntry(const ResourceKey& key) const;
     std::map<Bank::Guid, std::shared_ptr<const Project>> projects;
     std::map<ResourceKey, Definitions> objects;
-    std::map<std::string, PathEntry> paths;
+    // By the path in lower case, each with its spellings in byte order.
+    std::map<std::string, std::vector<PathEntry>> paths;
     std::map<Bank::Guid, std::uint64_t> sampleRevisions;
     std::uint64_t revision{};
     std::uint64_t unloadRevision{};

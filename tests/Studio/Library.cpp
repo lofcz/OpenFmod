@@ -21,7 +21,7 @@ bool rejects(TAction action) {
 }
 constexpr unsigned char Resources = 12;
 constexpr unsigned char Banks = 9;
-const std::vector<std::string> Paths{"bus:/", "bus:/SFX", "event:/a", "event:/a/b", "event:/b", "event:/c", "event:/d", "snapshot:/a"};
+const std::vector<std::string> Paths{"bus:/", "bus:/SFX", "event:/a", "event:/a/B", "event:/a/b", "event:/b", "event:/c", "event:/d", "snapshot:/a"};
 bool isLegacy(std::uint32_t version) { return version == 134 || version == 135; }
 // Two generations of formats define the same resources differently.
 struct Builder {
@@ -252,8 +252,48 @@ void checkExchange() {
         require(!live.GetSampleRevision(wave) && live.GetAll<Bus>().empty(), "Library kept resources of its last bank");
     }
 }
+// FMOD finds a path in any case but reports it as the bank spells it.
+void checkPaths() {
+    const auto make = [](unsigned char bank, std::vector<Bank::CatalogEntry> catalog) {
+        Builder builder(bank, 142);
+        builder.Result.Catalog = std::move(catalog);
+        return builder.Result;
+    };
+    const Bank::Guid first{1};
+    const Bank::Guid second{2};
+    const Bank::Guid third{3};
+    Library library;
+    library.Load(make(1, {{first, "event:/SFX/Dash"}, {third, "event:/\xc3\x84"}}));
+    for (const auto* path : {"event:/SFX/Dash", "event:/sfx/dash", "EVENT:/SFX/DASH"}) {
+        require(library.FindId(path) == first, "Library does not find a path in another case");
+    }
+    require(library.GetPath(first) == "event:/SFX/Dash", "Library changed the spelling of a path");
+    require(rejects([&] { library.FindId("event:/SFX/Das"); }) && rejects([&] { library.FindId("event:/SFX\\Dash"); }),
+        "Library finds a path that is not there");
+    // Only ASCII letters fold; other bytes, here of an umlaut, are compared.
+    require(library.FindId("Event:/\xc3\x84") == third && rejects([&] { library.FindId("event:/\xc3\xa4"); }),
+        "Library folds bytes outside ASCII");
+    // Both load orders give the same answers when paths differ only in case.
+    library.Load(make(2, {{second, "event:/SFX/DASH"}, {second, "event:/sfx/dash"}}));
+    Library reversed;
+    reversed.Load(*library.GetProject(Bank::Guid{2}));
+    reversed.Load(*library.GetProject(Bank::Guid{1}));
+    for (const auto* current : {&library, &reversed}) {
+        require(current->FindId("event:/SFX/Dash") == first && current->FindId("event:/SFX/DASH") == second
+            && current->FindId("event:/sfx/dash") == second, "Library prefers another spelling to the exact path");
+        require(current->FindId("event:/Sfx/Dash") == second, "Library does not fall back to the first spelling");
+        require(current->GetPath(first) == "event:/SFX/Dash" && current->GetPath(second) == "event:/SFX/DASH", "Library mixes up spellings");
+    }
+    require(rejects([&] { library.Load(make(3, {{third, "event:/sfx/DASH"}, {first, "event:/SFX/DASH"}})); }), "Library accepted a conflicting path");
+    require(rejects([&] { library.GetProject(Bank::Guid{3}); }) && library.FindId("event:/sfx/DASH") == second, "Rejected bank left a path behind");
+    library.Unload(Bank::Guid{2});
+    require(library.FindId("event:/SFX/DASH") == first, "Library kept a spelling of an unloaded bank");
+    library.Unload(Bank::Guid{1});
+    require(rejects([&] { library.FindId("event:/SFX/Dash"); }), "Library kept a path of an unloaded bank");
+}
 }
 void CheckLibrary() {
     checkOrders();
     checkExchange();
+    checkPaths();
 }
