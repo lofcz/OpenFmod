@@ -1,3 +1,4 @@
+#include "OpenFmod/Bank/Builder.hpp"
 #include "OpenFmod/Bank/Container.hpp"
 #include "OpenFmod/Bank/DocumentEditor.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
@@ -466,6 +467,37 @@ void checkValidation() {
     requireRejected("Conflicting banks saved", [&] { base.Save({different}); });
     requireRejected("Unsupported version accepted", [&] { DocumentEditor(Bank::Document(makeBank(144))); });
 }
+// What FMOD insists on in a bank that was written from nothing.
+void checkShape(std::uint32_t version) {
+    Bank::SimpleBankOptions options;
+    options.Codec = Sound::CodecId::Pcm16;
+    options.Version = version;
+    const auto bytes = Bank::WriteSimpleBank({{"event:/One", {tone("one", 4800, 1)}}, {"event:/Two", {tone("two", 4800, 1), tone("three", 4800, 2)}, true}}, options);
+    const auto model = Studio::ReadProject(bytes);
+    const auto& children = model.Structure.Require("LIST", "PROJ").Children;
+    std::string order;
+    for (const auto& child : children) order += child.Form.empty() ? child.Id : child.Form;
+    require(order == "BNKIIBSSGBSSRBSS" + std::string(version < 140 ? "" : "PRTS") + "MBSSBEFXPEFXSEFXSCFXVCASEVTSTLNSPMLSPRMSCTRSCRVSMPGSMUISSPISPRISEVISWAISEFISCMDSSLNSLWVSWAVSSNASMODS"
+        "SNDHSTDTSTBLHASHDEL MUTEREFIPLAT", "Collections out of order: " + order);
+    for (const auto& child : children) {
+        if (child.Id != "LIST") continue;
+        std::vector<std::string> ids;
+        for (const auto& entry : child.Children) if (entry.Id != "LCNT") {
+            const auto& record = entry.Id == "LIST" ? entry.Children.front() : entry;
+            ids.emplace_back(record.Data(bytes).substr(0, 16));
+        }
+        require(std::is_sorted(ids.begin(), ids.end()), "Collection is not sorted: " + child.Form);
+    }
+    Binary::Reader info(model.Structure.Require("LIST", "PROJ").Require("BNKI").Data(bytes));
+    info.Read(24);
+    require(info.Unsigned(4) == 2 && info.Unsigned(4) == 7, "Wrong bank information");
+    for (const auto& [id, event] : model.Events) {
+        const auto& input = model.Buses.at(event.Definition.InputBus);
+        require(input.Kind == Studio::BusKind::Input && input.Flags == 1 && model.Buses.at(input.Routing.Bus).Flags == 1, "Event has no input bus into the mixer");
+        require(model.Timelines.count(event.Definition.Timeline) && event.Definition.Flags & 0x40, "Event has no timeline or lacks its flags");
+        static_cast<void>(id);
+    }
+}
 }
 void CheckBankDocument() {
     for (std::uint32_t version = 134; version <= 143; ++version) {
@@ -476,6 +508,7 @@ void CheckBankDocument() {
             checkInstruments(version);
             checkParameters(version);
             checkMix(version);
+            checkShape(version);
         } catch (const std::exception& error) {
             throw std::runtime_error("FEV " + std::to_string(version) + ": " + error.what());
         }

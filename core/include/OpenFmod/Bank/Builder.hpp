@@ -20,13 +20,14 @@ struct SimpleBankOptions {
     Guid BankId{}; // zero => derived deterministically from content
     Sound::CodecId Codec = Sound::CodecId::Vorbis; // Vorbis, Pcm16, or PcmFloat
     int VorbisQuality = 30; // [-10, 100] when Codec == Vorbis
-    std::uint32_t Version = 143; // FEV version (139..143)
+    std::uint32_t Version = 143; // FEV version (134..143)
     std::optional<Guid> MasterBusId{}; // unset => derived deterministically from content
     bool IncludeMasterBusPath{true}; // false => omit "bus:/" from STDT catalog
 };
 
-// Build a standalone, self-contained FEV `.bank` (FMT, BNKI, SNDH, STDT catalog,
-// MBSS, WAVS, WAIS, MUIS, EVTS, and embedded FSB5 in SND) ready for Studio::System playback.
+// Build a standalone, self-contained FEV `.bank` in the shape of FMOD Studio's own: a master
+// bus, an event with timeline, buses and instrument for each spec, and the FSB5 in SND.
+// The paths are in its STDT, so it needs no strings bank.
 std::string WriteSimpleBank(const std::vector<SimpleEventSpec>& events, const SimpleBankOptions& options = {});
 }
 #endif
