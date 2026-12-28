@@ -146,6 +146,21 @@ void checkSoundChunks() {
     const auto silent = makeBank({}, {}, false);
     const auto result = Bank::PatchSounds(silent, patch);
     require(readSources(result).Banks.size() == 1 && otherChunks(result) == otherChunks(silent), "First sound bank not added");
+    // Banks that grew by hand can have right ranges and old chunk sizes.
+    const auto intact = makeBank({sounds[0]}, {{0, 0}}, true);
+    auto grown = intact.substr(0, intact.rfind("XTRA"));
+    std::string size;
+    TestData::Append(size, 40, 4);
+    const auto sound = grown.rfind("SND ");
+    grown.replace(sound + 4, 4, size);
+    size.clear();
+    TestData::Append(size, sound + 40, 4); // The RIFF size counts from byte 8.
+    grown.replace(4, 4, size);
+    require(readSources(grown).Banks.size() == 1, "Bank with an old SND size rejected");
+    rejection([&] { readSources(grown.substr(0, grown.size() - 1)); }, "Truncated bank accepted");
+    rejection([&] { readSources(grown + "more"); }, "Data after a bank accepted");
+    const auto repaired = Bank::ReadContainer(Bank::PatchBankSnd(grown, 0, larger)).Children.back();
+    require(repaired.Size > larger.size(), "Patching kept an old SND size");
     // A range between two chunks belongs to neither.
     auto broken = makeBank(sounds, waves, true);
     const auto table = broken.find("SNDH") + 12;
