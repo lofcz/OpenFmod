@@ -39,6 +39,11 @@ Guid Combined(const Guid& a, const Guid& b);
 extern const Guid LoopIdentity; // Marker of a loop region to its transition.
 extern const Guid SnapshotIdentity; // Snapshot event to its snapshot.
 extern const Guid SnapshotBusIdentity; // Snapshot event to its master bus.
+extern const Guid CursorIdentity; // Parameter to the mapping of its value.
+// The number that stands for a property of an object within a snapshot.
+std::uint32_t SnapshotKey(const Guid& target, std::uint32_t property);
+// The same key always gives the same GUID, marked as a random one.
+Guid DerivedGuid(std::string_view key);
 // The 64-bit number by which games may name a parameter.
 std::string ParameterNumber(const Guid& parameter);
 
@@ -100,6 +105,8 @@ struct BusFields {
     Range VolumeControls;
     std::size_t MaximumInstances{};
     std::size_t Stealing{};
+    Range PreLayouts; // Channel layouts at the effects.
+    Range PostLayouts;
     BusFields(std::string_view bytes, std::uint32_t version);
 };
 struct ParameterFields {

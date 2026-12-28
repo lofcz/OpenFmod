@@ -2,6 +2,7 @@
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Studio/Modulation/Mapping.hpp"
 #include "OpenFmod/Studio/Project/Format.hpp"
+#include "DocumentProperty.hpp"
 #include "DocumentRecord.hpp"
 #include "DocumentShape.hpp"
 #include <algorithm>
@@ -13,39 +14,6 @@ using namespace Detail;
 namespace {
 constexpr std::uint32_t unlimited = 0x7fffffff;
 constexpr std::uint32_t pannerType = 27;
-// How FMOD's own banks set up each property, and the mapping they share for it.
-struct PropertySetup {
-    std::uint16_t Resolution;
-    std::uint16_t ValueType;
-    Guid Mapping;
-    std::vector<Studio::MappingPoint> Points;
-};
-const PropertySetup& setupOf(AutomatedProperty property, bool bus) {
-    static const std::vector<Studio::MappingPoint> decibels{{-42, -80}, {-39, -60}, {-36, -50}, {-32, -40}, {-27, -30}, {-20, -20}, {-10, -10}, {0, 0}, {10, 10}};
-    static const PropertySetup busVolume{2, 1, ParseGuid("d65ba128-a6f5-41d9-b6a1-a7c402f329ac"), decibels};
-    static const PropertySetup busPitch{2, 0, ParseGuid("a3954632-d7fa-45dc-838b-a64a1b271789"), {{-1, -24}, {1, 24}}};
-    static const PropertySetup volume{2, 1, ParseGuid("7400f0ce-d180-44f9-94a2-dbe1fe7dbaf4"), decibels};
-    static const PropertySetup pitch{2, 0, ParseGuid("c18c2107-7bb9-4cdc-8453-19b881db2e14"), {{-1, -24}, {1, 24}}};
-    static const PropertySetup fade{4, 0, ParseGuid("678d3693-0732-4013-83fc-6262aa4b587e"), {{0, 0}, {1, 1}}};
-    static const PropertySetup offset{1, 0, ParseGuid("7f2a7f25-64d1-4e57-90f6-27cfc24462fe"), {{0, 0}, {1, 100}}};
-    switch (property) {
-        case AutomatedProperty::Volume: return bus ? busVolume : volume;
-        case AutomatedProperty::Pitch: return bus ? busPitch : pitch;
-        case AutomatedProperty::Fade: return fade;
-        case AutomatedProperty::StartOffset: return offset;
-    }
-    throw FormatError("Unsupported automated property");
-}
-std::string encodeMapping(const PropertySetup& setup) {
-    std::vector<std::string> entries;
-    for (const auto& point : setup.Points) {
-        std::string entry;
-        AppendFloat(entry, point.Input);
-        AppendFloat(entry, point.Output);
-        entries.push_back(std::move(entry));
-    }
-    return FixedElements(entries, 8);
-}
 // Where the value of a parameter of an effect stands, after its type.
 std::size_t effectParameter(std::string_view bytes, std::uint32_t wanted) {
     Binary::Reader reader(bytes);
@@ -65,18 +33,7 @@ float checked(float value, const char* name) {
     return value;
 }
 }
-Guid DocumentEditor::AddEvent(const EventSpec& spec) {
-    if (spec.Output && *spec.Output != Guid{} && !find("GBSS", *spec.Output) && !find("MBSS", *spec.Output) && !find("RBSS", *spec.Output) && GetPath(*spec.Output).empty()) {
-        throw FormatError("Unknown output bus: " + FormatGuid(*spec.Output));
-    }
-    const auto id = newGuid(spec.Path, spec.Id);
-    const auto timeline = newGuid(spec.Path);
-    const auto input = newGuid(spec.Path);
-    const auto master = newGuid(spec.Path);
-    // Public, and the bits that say which of the others are meant to be read.
-    // The later two are known from FEV 142 alone.
-    const std::uint32_t flags = Studio::Format{version}.HasPorts() ? 0x1441 : 0x41;
-
+void DocumentEditor::insertTimeline(const Guid& timeline) {
     std::string schedule;
     AppendGuid(schedule, timeline);
     schedule += FixedElements({}, 24) + FixedElements({}, 24) + VariableElements({}) + VariableElements({}) + FixedElements({}, 32);
@@ -85,15 +42,11 @@ Guid DocumentEditor::AddEvent(const EventSpec& spec) {
     parts.push_back(Document::MakeList("TRNS"));
     parts.push_back(bank.MakeLeaf("CTRO", GuidElements({})));
     insert("TLNS", Document::MakeList("TMLN", std::move(parts)));
-
-    std::uint32_t layout = 0;
-    if (spec.Instrument) for (const auto& choice : spec.Instrument->Waves) layout = std::max(layout, channelLayout(choice.Wave));
-    insert("IBSS", BusNode(bank, "IBUS", input, spec.Output.value_or(Guid{}), 3, true));
-    insert("MBSS", BusNode(bank, "MBUS", master, {}, layout ? layout : 3, false));
-
+}
+void DocumentEditor::insertEvent(const Guid& id, const Guid& snapshot, const Guid& timeline, const Guid& input, const Guid& master, std::uint32_t flags, float minimumDistance, float maximumDistance) {
     std::string body;
     AppendGuid(body, id);
-    AppendGuid(body, {}); // Snapshot.
+    AppendGuid(body, snapshot);
     AppendGuid(body, timeline);
     AppendGuid(body, input);
     AppendGuid(body, master);
@@ -112,14 +65,34 @@ Guid DocumentEditor::AddEvent(const EventSpec& spec) {
     body += FixedElements({}, 8);
     body += GuidElements({});
     if (Studio::Format{version}.HasEventDistances()) {
-        AppendFloat(body, 1);
-        AppendFloat(body, 20);
+        AppendFloat(body, minimumDistance);
+        AppendFloat(body, maximumDistance);
     }
     std::vector<Node> event;
     event.push_back(bank.MakeLeaf("EVTB", std::move(body)));
     event.push_back(Document::MakeList("PRPS"));
     insert("EVTS", Document::MakeList("EVNT", std::move(event)));
     countEvents(1);
+}
+Guid DocumentEditor::AddEvent(const EventSpec& spec) {
+    if (spec.Output && *spec.Output != Guid{} && !find("GBSS", *spec.Output) && !find("MBSS", *spec.Output) && !find("RBSS", *spec.Output) && GetPath(*spec.Output).empty()) {
+        throw FormatError("Unknown output bus: " + FormatGuid(*spec.Output));
+    }
+    const auto id = newGuid(spec.Path, spec.Id);
+    const auto timeline = newGuid(spec.Path);
+    const auto input = newGuid(spec.Path);
+    const auto master = newGuid(spec.Path);
+    // Public, and the bits that say which of the others are meant to be read.
+    // The later two are known from FEV 142 alone.
+    const std::uint32_t flags = Studio::Format{version}.HasPorts() ? 0x1441 : 0x41;
+
+    insertTimeline(timeline);
+    std::uint32_t layout = 0;
+    if (spec.Instrument) for (const auto& choice : spec.Instrument->Waves) layout = std::max(layout, channelLayout(choice.Wave));
+    insert("IBSS", BusNode(bank, "IBUS", input, spec.Output.value_or(Guid{}), 3, true));
+    insert("MBSS", BusNode(bank, "MBUS", master, {}, layout ? layout : 3, false));
+
+    insertEvent(id, {}, timeline, input, master, flags, 1, 20);
     SetEvent(id, spec.Settings);
     if (spec.Instrument) {
         auto instrument = *spec.Instrument;
@@ -193,38 +166,26 @@ void DocumentEditor::SetEventOutput(const Guid& event, const Guid& bus) {
     set(header, WithGuid(header.Data, 18, bus));
 }
 void DocumentEditor::SetBus(const Guid& id, const BusChanges& changes) {
-    Node* bus = nullptr;
-    for (const auto* form : {"GBSS", "MBSS", "RBSS", "IBSS"}) if (!bus) bus = find(form, id);
-    if (!bus) throw FormatError("The bank has no bus " + FormatGuid(id));
-    auto& values = bus->Require("BUS ");
-    auto record = std::string(values.Data);
-    const BusFields fields(record, version);
-    if (changes.VolumeDecibels) record = WithFloat(record, fields.Volume, *changes.VolumeDecibels);
-    if (changes.PitchSemitones) record = WithFloat(record, fields.Pitch, *changes.PitchSemitones);
-    if (changes.MaximumInstances) {
-        if (*changes.MaximumInstances < 1) throw FormatError("A bus needs at least one instance");
-        record = WithUnsigned(record, fields.MaximumInstances, static_cast<std::uint32_t>(*changes.MaximumInstances));
-    }
-    if (changes.Stealing) {
-        if (*changes.Stealing < 0 || *changes.Stealing > 4) throw FormatError("Invalid bus stealing mode");
-        record = WithUnsigned(record, fields.Stealing, static_cast<std::uint32_t>(*changes.Stealing));
-    }
-    if (changes.Parent) {
-        if (bus->Form == "MBUS") throw FormatError("A master bus has no parent");
-        const auto headerOf = [](Node& node) -> Node& { return node.Require(node.Form.substr(0, 2) + "SB"); };
-        auto parent = *changes.Parent;
-        if (GetPath(parent).empty() && !find("GBSS", parent) && !find("MBSS", parent) && !find("RBSS", parent)) throw FormatError("Unknown bus: " + FormatGuid(parent));
-        for (std::size_t depth = 0; parent != Guid{}; ++depth) {
-            if (parent == id || depth > 1024) throw FormatError("A bus cannot play into itself");
-            Node* next = nullptr;
-            for (const auto* form : {"GBSS", "MBSS", "RBSS"}) if (!next) next = find(form, parent);
-            if (!next) break; // It goes on in another bank.
-            parent = GuidAt(headerOf(*next).Data, 18);
+    Apply([&] {
+        Node* bus = nullptr;
+        for (const auto* form : {"GBSS", "MBSS", "RBSS", "IBSS"}) if (!bus) bus = find(form, id);
+        if (!bus) throw FormatError("The bank has no bus " + FormatGuid(id));
+        auto& values = bus->Require("BUS ");
+        auto record = std::string(values.Data);
+        const BusFields fields(record, version);
+        if (changes.VolumeDecibels) record = WithFloat(record, fields.Volume, *changes.VolumeDecibels);
+        if (changes.PitchSemitones) record = WithFloat(record, fields.Pitch, *changes.PitchSemitones);
+        if (changes.MaximumInstances) {
+            if (*changes.MaximumInstances < 1) throw FormatError("A bus needs at least one instance");
+            record = WithUnsigned(record, fields.MaximumInstances, static_cast<std::uint32_t>(*changes.MaximumInstances));
         }
-        auto& header = headerOf(*bus);
-        set(header, WithGuid(header.Data, 18, *changes.Parent));
-    }
-    set(values, std::move(record));
+        if (changes.Stealing) {
+            if (*changes.Stealing < 0 || *changes.Stealing > 4) throw FormatError("Invalid bus stealing mode");
+            record = WithUnsigned(record, fields.Stealing, static_cast<std::uint32_t>(*changes.Stealing));
+        }
+        set(values, std::move(record));
+        if (changes.Parent) reroute(id, *changes.Parent);
+    });
 }
 
 Guid DocumentEditor::layoutOf(const Guid& event, const Guid& parameter) const {
@@ -372,20 +333,11 @@ void DocumentEditor::SetParameter(const Guid& id, const ParameterChanges& change
     if (minimum > maximum) throw FormatError("Reversed parameter range");
     if (initial != std::numeric_limits<float>::max() && (initial < minimum || initial > maximum)) throw FormatError("Parameter default outside range");
     set(node, std::move(record));
+    // What modulates its value works on a mapping of the range.
+    const auto cursor = CursorSetup(id, minimum, maximum);
+    if (auto* mapping = find("MPGS", cursor.Mapping); mapping && (changes.Minimum || changes.Maximum)) set(*mapping, std::string(mapping->Data.substr(0, 16)) + EncodeMapping(cursor.Points));
 }
 
-Guid DocumentEditor::requireMapping(const Guid& target, AutomatedProperty property) {
-    const auto& setup = setupOf(property, !findInstrument(target));
-    const auto points = encodeMapping(setup);
-    if (const auto* mapping = find("MPGS", setup.Mapping)) {
-        if (mapping->Data.substr(16) != points) throw FormatError("The bank has another mapping " + FormatGuid(setup.Mapping));
-        return setup.Mapping;
-    }
-    std::string record;
-    AppendGuid(record, setup.Mapping);
-    insert("MPGS", bank.MakeLeaf("MAP ", record + points));
-    return setup.Mapping;
-}
 bool DocumentEditor::followsTimeline(const Guid& controller) const {
     for (const auto* form : {"TLNS", "PMLS"}) if (const auto* list = collection(form)) for (const auto& child : list->Children) {
         if (!child.IsList()) continue;
@@ -395,9 +347,8 @@ bool DocumentEditor::followsTimeline(const Guid& controller) const {
     }
     throw FormatError("Neither a timeline nor a parameter drives controller " + FormatGuid(controller));
 }
-std::string DocumentEditor::encodeCurve(const Guid& curve, const Guid& controller, const std::vector<AutomationPoint>& points, bool timeline, AutomatedProperty property) const {
+std::string DocumentEditor::encodeCurve(const Guid& curve, const Guid& controller, const std::vector<AutomationPoint>& points, bool timeline, const PropertySetup& setup) const {
     if (points.empty()) throw FormatError("Automation needs a point");
-    const auto& setup = setupOf(property, false); // Instruments and buses share the points.
     const Studio::Mapping mapping(setup.Mapping, setup.Points);
     std::vector<std::string> entries;
     float previous = 0;
@@ -419,58 +370,42 @@ std::string DocumentEditor::encodeCurve(const Guid& curve, const Guid& controlle
     return result + FixedElements(entries, 16);
 }
 Guid DocumentEditor::AddAutomation(const Guid& event, const Guid& target, AutomatedProperty property, std::optional<Guid> parameter, const std::vector<AutomationPoint>& points) {
-    if (!owned(event).count(target)) throw FormatError("The event does not own " + FormatGuid(target));
-    const auto form = formOf(target);
-    const bool bus = form == "GBSS" || form == "MBSS";
-    if (!bus && !findInstrument(target)) throw FormatError("Only instruments and buses can be automated here, not a " + form + " entry");
-    if (bus && property != AutomatedProperty::Volume && property != AutomatedProperty::Pitch) throw FormatError("A bus has no such property");
-    const auto sheet = parameter ? layoutOf(event, *parameter) : identity(timelineOf(event));
-    const auto controller = newGuid("controller");
-    const auto curve = controller; // FMOD's own banks always give both one identity.
-    auto curveRecord = encodeCurve(curve, controller, points, !parameter, property);
-    const auto mapping = requireMapping(target, property);
-    std::string record;
-    AppendGuid(record, controller);
-    AppendGuid(record, target);
-    AppendGuid(record, curve);
-    Append(record, static_cast<std::uint32_t>(property), 4);
-    insert("CTRS", bank.MakeLeaf("CTRL", std::move(record)));
-    insert("CRVS", bank.MakeLeaf("CURV", std::move(curveRecord)));
-    auto& properties = require(form, target).Require("LIST", "PRPS");
-    const auto entry = std::find_if(properties.Children.begin(), properties.Children.end(), [&](const auto& child) {
-        return child.Id == "PROP" && UnsignedAt(child.Data, 0) == static_cast<std::uint32_t>(property);
+    return AddAutomation(event, target, static_cast<std::uint32_t>(property), parameter, points);
+}
+Guid DocumentEditor::AddAutomation(const Guid& event, const Guid& object, std::uint32_t property, std::optional<Guid> parameter, const std::vector<AutomationPoint>& points) {
+    Guid controller{};
+    Apply([&] {
+        const auto target = propertyOwner(object);
+        if (!owned(event).count(target)) throw FormatError("The event does not own " + FormatGuid(target) + (formOf(target).empty() ? "" : ", or shares it with others"));
+        const auto sheet = parameter ? layoutOf(event, *parameter) : identity(timelineOf(event));
+        controller = newGuid("controller");
+        const auto curve = controller; // FMOD's own banks always give both one identity.
+        auto curveRecord = encodeCurve(curve, controller, points, !parameter, propertyOf(target, property));
+        std::string record;
+        AppendGuid(record, controller);
+        AppendGuid(record, target);
+        AppendGuid(record, curve);
+        Append(record, property, 4);
+        insert("CTRS", bank.MakeLeaf("CTRL", std::move(record)));
+        insert("CRVS", bank.MakeLeaf("CURV", std::move(curveRecord)));
+        auto& entry = requireProperty(target, property);
+        const auto range = PropertyFields(entry.Data).Curves;
+        set(entry, Replaced(entry.Data, range, SortedGuids(entry.Data, range, controller)));
+        auto& controllers = require(parameter ? "PMLS" : "TLNS", sheet).Require("CTRO");
+        set(controllers, SortedGuids(controllers.Data, {0, controllers.Data.size()}, controller));
     });
-    if (entry != properties.Children.end()) {
-        const PropertyFields fields(entry->Data);
-        set(*entry, Replaced(entry->Data, fields.Curves, SortedGuids(entry->Data, fields.Curves, controller)));
-    } else {
-        const auto& setup = setupOf(property, bus);
-        std::string value;
-        Append(value, static_cast<std::uint32_t>(property), 4);
-        Append(value, setup.Resolution, 2);
-        Append(value, setup.ValueType, 2);
-        AppendGuid(value, mapping);
-        value += GuidElements({controller}) + GuidElements({});
-        const auto place = std::find_if(properties.Children.begin(), properties.Children.end(), [&](const auto& child) {
-            return child.Id == "PROP" && UnsignedAt(child.Data, 0) > static_cast<std::uint32_t>(property);
-        });
-        bank.Insert(properties, static_cast<std::size_t>(place - properties.Children.begin()), bank.MakeLeaf("PROP", std::move(value)));
-    }
-    auto& controllers = require(parameter ? "PMLS" : "TLNS", sheet).Require("CTRO");
-    set(controllers, SortedGuids(controllers.Data, {0, controllers.Data.size()}, controller));
     return controller;
 }
 void DocumentEditor::SetAutomation(const Guid& id, const std::vector<AutomationPoint>& points) {
     const auto& controller = require("CTRS", id).Data;
     const auto curve = GuidAt(controller, 32);
     auto& record = require("CRVS", curve);
-    const auto value = encodeCurve(curve, GuidAt(record.Data, 16), points, followsTimeline(id), static_cast<AutomatedProperty>(UnsignedAt(controller, 48)));
+    const auto value = encodeCurve(curve, GuidAt(record.Data, 16), points, followsTimeline(id), propertyOf(GuidAt(controller, 16), UnsignedAt(controller, 48)));
     set(record, value);
 }
 std::vector<AutomationPoint> DocumentEditor::GetAutomation(const Guid& id) const {
     const auto& controller = require("CTRS", id).Data;
-    // Both owners share the points.
-    const auto& setup = setupOf(static_cast<AutomatedProperty>(UnsignedAt(controller, 48)), false);
+    const auto setup = propertyOf(GuidAt(controller, 16), UnsignedAt(controller, 48));
     const Studio::Mapping mapping(setup.Mapping, setup.Points);
     const bool timeline = followsTimeline(id);
     const auto& curve = require("CRVS", GuidAt(controller, 32)).Data;
@@ -498,8 +433,7 @@ void DocumentEditor::RemoveAutomation(const Guid& id) {
             const auto found = std::find(curves.begin(), curves.end(), id);
             if (found == curves.end()) continue;
             curves.erase(found);
-            if (curves.empty() && ReadGuidElements(child.Data, fields.Modulators).empty()) bank.Erase(*properties, position);
-            else set(child, Replaced(child.Data, fields.Curves, GuidElements(curves)));
+            set(child, Replaced(child.Data, fields.Curves, GuidElements(curves)));
             break;
         }
     }
@@ -507,5 +441,6 @@ void DocumentEditor::RemoveAutomation(const Guid& id) {
     dropControllers(ids);
     if (const auto other = user(ids)) throw FormatError("Controller " + FormatGuid(id) + " is still used by " + formOf(*other) + " entry " + FormatGuid(*other));
     erase(ids);
+    releaseProperty(target, UnsignedAt(controller, 48));
 }
 }

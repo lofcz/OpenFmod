@@ -131,9 +131,37 @@ std::string WithGuid(std::string_view bytes, std::size_t position, const Guid& i
 const Guid LoopIdentity{0xf9, 0x50, 0x15, 0x07, 0x9b, 0x58, 0x5f, 0x4f, 0x99, 0x36, 0xa8, 0xa8, 0x3c, 0xbc, 0x04, 0x1e};
 const Guid SnapshotIdentity{0x8f, 0x05, 0x8f, 0x9b, 0x15, 0xe2, 0x1b, 0x49, 0x80, 0x8b, 0xba, 0x06, 0x1f, 0x27, 0xaf, 0xd8};
 const Guid SnapshotBusIdentity{0x87, 0x15, 0xdc, 0x44, 0x49, 0x6b, 0xfe, 0x42, 0x90, 0x5d, 0x69, 0x83, 0xc5, 0x7b, 0x6b, 0x8f};
+const Guid CursorIdentity{0x8f, 0x37, 0xa9, 0x81, 0x27, 0x89, 0xbc, 0x40, 0xa1, 0xbc, 0x51, 0xe8, 0x31, 0x2b, 0x25, 0xf0};
 Guid Combined(const Guid& a, const Guid& b) {
     Guid result{};
     for (std::size_t byte = 0; byte < result.size(); ++byte) result[byte] = static_cast<std::uint8_t>(a[byte] ^ b[byte]);
+    return result;
+}
+std::uint32_t SnapshotKey(const Guid& target, std::uint32_t property) {
+    for (std::size_t byte = 0; byte < target.size(); ++byte) property ^= static_cast<std::uint32_t>(target[byte]) << (byte % 4 * 8);
+    return property;
+}
+namespace {
+std::uint64_t mix(std::uint64_t value) {
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9u;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebu;
+    return value ^ (value >> 31);
+}
+std::uint64_t digest(std::string_view bytes, std::uint64_t seed) {
+    std::uint64_t result = 0xcbf29ce484222325u ^ mix(seed + 0x9e3779b97f4a7c15u);
+    for (const char byte : bytes) result = (result ^ static_cast<unsigned char>(byte)) * 0x100000001b3u;
+    return mix(result);
+}
+}
+Guid DerivedGuid(std::string_view key) {
+    Guid result{};
+    for (std::size_t half = 0; half < 2; ++half) {
+        const auto bits = digest(key, half);
+        for (std::size_t byte = 0; byte < 8; ++byte) result[half * 8 + byte] = static_cast<std::uint8_t>(bits >> (byte * 8));
+    }
+    // Marked as a random GUID, as FMOD Studio's are.
+    result[7] = static_cast<std::uint8_t>((result[7] & 0x0fu) | 0x40u);
+    result[8] = static_cast<std::uint8_t>((result[8] & 0x3fu) | 0x80u);
     return result;
 }
 namespace {
@@ -242,6 +270,8 @@ BusFields::BusFields(std::string_view bytes, std::uint32_t version) {
     VolumeControls = elements(reader);
     MaximumInstances = skip(reader, 4);
     Stealing = skip(reader, 4);
+    PreLayouts = elements(reader);
+    PostLayouts = elements(reader);
 }
 ParameterFields::ParameterFields(std::string_view bytes, std::uint32_t version) {
     Binary::Reader reader(bytes);

@@ -35,6 +35,7 @@ void CheckVersions();
 void CheckScatter();
 void CheckBankTools();
 void CheckBankDocument();
+void CheckBankMixer();
 void CheckLifecycle();
 void CheckLibrary();
 void CheckSoundEditor();
@@ -101,6 +102,7 @@ int main() {
     check("BankDocument", CheckBankDocument);
     check("SoundEditor", CheckSoundEditor);
     check("VoiceLimits", CheckVoiceLimits);
+    check("BankMixer", CheckBankMixer);
     check("Container", checkContainer);
     return failed;
 }

@@ -82,6 +82,10 @@ public:
             for (const auto& follower : sidechain.Followers) need(project.Modulators, follower, name("sidechain", id));
             properties(sidechain.Properties, name("sidechain", id));
         }
+        for (const auto& [id, control] : project.VolumeControls) {
+            for (const auto& bus : control.Targets) if (!project.VolumeControls.count(bus)) need(project.Buses, bus, name("VCA", id));
+            properties(control.Properties, name("VCA", id));
+        }
         for (const auto& [id, snapshot] : project.Snapshots) properties(snapshot.Properties, name("snapshot", id));
         for (const auto& [id, parameter] : project.Parameters) properties(parameter.Properties, name("parameter", id));
         for (const auto& [id, modulator] : project.Modulators) properties(modulator.Properties, name("modulator", id));
@@ -132,6 +136,14 @@ std::string DocumentEditor::Save(const std::vector<std::string_view>& others) co
         if (before.GetMissing().count(id) || !GetPath(id).empty()) continue;
         if (std::any_of(companions.begin(), companions.end(), [&, wanted = id](const auto& other) { return holds(other, wanted); })) continue;
         throw FormatError("Unresolved reference to " + FormatGuid(id) + " in " + from);
+    }
+    // What this bank no longer has, another one may still need.
+    for (const auto& other : companions) {
+        const References needed(other);
+        for (const auto& [id, from] : needed.GetMissing()) {
+            const bool elsewhere = std::any_of(companions.begin(), companions.end(), [&, wanted = id](const auto& candidate) { return holds(candidate, wanted); });
+            if (holds(original, id) && !holds(edited, id) && !elsewhere) throw FormatError("Another bank still refers to " + FormatGuid(id) + " in " + from);
+        }
     }
     // Banks may repeat an object, but then all of them must agree on it.
     if (!companions.empty()) {

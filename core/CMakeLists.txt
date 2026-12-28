@@ -14,6 +14,12 @@ add_library(OpenFmod STATIC
     src/Bank/DocumentEditor.cpp
     src/Bank/DocumentTimeline.cpp
     src/Bank/DocumentMix.cpp
+    src/Bank/DocumentBuses.cpp
+    src/Bank/DocumentEffects.cpp
+    src/Bank/DocumentModulation.cpp
+    src/Bank/DocumentProperty.cpp
+    src/Bank/DocumentSnapshots.cpp
+    src/Bank/Effects.cpp
     src/Bank/DocumentValidation.cpp
     src/Bank/DocumentJson.cpp
     src/Sound/Bank.cpp

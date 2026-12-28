@@ -62,7 +62,7 @@ Document::Node BusNode(Document& bank, std::string_view form, const Guid& id, co
     AppendFloat(values, 0);
     values += GuidElements({});
     Append(values, 0x7fffffff, 4);
-    Append(values, form == "IBUS" ? 0 : 2, 4);
+    Append(values, form == "IBUS" || form == "RBUS" ? 0 : 2, 4);
     values += FixedElements({}, 4); // Their channel layouts.
     values += FixedElements({}, 4);
     Append(values, 0xffffffffu, 4);

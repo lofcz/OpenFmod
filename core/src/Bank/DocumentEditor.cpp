@@ -12,22 +12,13 @@ namespace OpenFmod::Bank {
 using namespace Detail;
 namespace {
 constexpr std::array<std::string_view, 7> instrumentForms{"WAIS", "MUIS", "SPIS", "EVIS", "PRIS", "CMDS", "SLNS"};
-constexpr std::array<std::pair<std::string_view, std::string_view>, 21> headers{{{"IBUS", "IBSB"}, {"GBUS", "GBSB"}, {"MBUS", "MBSB"},
+constexpr std::array<std::pair<std::string_view, std::string_view>, 23> headers{{{"IBUS", "IBSB"}, {"GBUS", "GBSB"}, {"MBUS", "MBSB"},
     {"RBUS", "RBSB"}, {"BEFF", "BEFB"}, {"SEFF", "SEFB"}, {"SCFF", "SCEF"}, {"VCA ", "VCAB"}, {"EVNT", "EVTB"}, {"TMLN", "TLNB"},
     {"PMLO", "PMLB"}, {"PARM", "PRMB"}, {"WAIT", "WAIB"}, {"MUIT", "MUIB"}, {"SPIT", "SPIB"}, {"EVIT", "EVIB"}, {"PRIT", "PRIB"},
-    {"CMDI", "CMDB"}, {"SLNI", "SLNB"}, {"SNAP", "SNAB"}, {"MODU", "MODB"}}};
+    {"CMDI", "CMDB"}, {"SLNI", "SLNB"}, {"SNAP", "SNAB"}, {"MODU", "MODB"}, {"PEFF", "PEFB"},
+    {"PORT", "PRTB"}}};
 std::size_t rank(std::string_view form) {
     return static_cast<std::size_t>(std::find(CollectionOrder.begin(), CollectionOrder.end(), form) - CollectionOrder.begin());
-}
-std::uint64_t mix(std::uint64_t value) {
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9u;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebu;
-    return value ^ (value >> 31);
-}
-std::uint64_t digest(std::string_view bytes, std::uint64_t seed) {
-    std::uint64_t result = 0xcbf29ce484222325u ^ mix(seed + 0x9e3779b97f4a7c15u);
-    for (const char byte : bytes) result = (result ^ static_cast<unsigned char>(byte)) * 0x100000001b3u;
-    return mix(result);
 }
 std::uint64_t firstHalf(const char* bytes) {
     std::uint64_t result{};
@@ -108,6 +99,27 @@ DocumentEditor::DocumentEditor(Document document, std::optional<Document> names)
     identitySeed = std::string(info.substr(0, 16));
 }
 const Document& DocumentEditor::GetBank() const { return bank; }
+void DocumentEditor::Apply(const std::function<void()>& edits) {
+    if (applying) return edits(); // The outermost one goes back for all of them.
+    auto oldBank = bank;
+    auto oldStrings = strings;
+    auto oldCatalog = catalog;
+    const auto oldCreated = created;
+    const auto oldChanged = pathsChanged;
+    ++applying;
+    try { edits(); }
+    catch (...) {
+        --applying;
+        bank = std::move(oldBank);
+        strings = std::move(oldStrings);
+        catalog = std::move(oldCatalog);
+        created = oldCreated;
+        pathsChanged = oldChanged;
+        index.clear();
+        throw;
+    }
+    --applying;
+}
 Guid DocumentEditor::Resolve(std::string_view text) const {
     if (!text.empty() && text.front() == '{') return ParseGuid(text);
     const auto found = std::find_if(catalog.begin(), catalog.end(), [&](const auto& entry) { return SamePath(entry.Path, text); });
@@ -211,15 +223,7 @@ Guid DocumentEditor::newGuid(std::string_view purpose, std::optional<Guid> wante
     // Derived, so that the same edits give the same bank.
     const auto base = std::string(purpose) + identitySeed;
     while (true) {
-        const auto key = base + std::to_string(created++);
-        Guid result{};
-        for (std::size_t half = 0; half < 2; ++half) {
-            const auto bits = digest(key, half);
-            for (std::size_t byte = 0; byte < 8; ++byte) result[half * 8 + byte] = static_cast<std::uint8_t>(bits >> (byte * 8));
-        }
-        // Marked as a random GUID, as FMOD Studio's are.
-        result[7] = static_cast<std::uint8_t>((result[7] & 0x0fu) | 0x40u);
-        result[8] = static_cast<std::uint8_t>((result[8] & 0x3fu) | 0x80u);
+        const auto result = DerivedGuid(base + std::to_string(created++));
         if (std::count(result.begin(), result.end(), 0) < 8 && formOf(result).empty()) return result;
     }
 }
@@ -332,6 +336,18 @@ std::set<Guid> DocumentEditor::owned(const Guid& event) const {
         controllers(*layout);
     }
     for (const auto& id : eventInstruments(event)) collectInstrument(id, result);
+    // An effect that other buses have as well is a preset of the project.
+    for (const auto* form : {"GBSS", "MBSS", "RBSS"}) if (const auto* list = collection(form)) for (const auto& child : list->Children) {
+        if (!child.IsList() || result.count(identity(child))) continue;
+        const auto& values = child.Require("BUS ").Data;
+        const BusFields buses(values, version);
+        for (const auto& range : {buses.PreEffects, buses.PostEffects}) for (const auto& effect : ReadGuidElements(values, range)) {
+            if (!result.count(effect)) continue;
+            std::set<Guid> shared{effect};
+            for (const auto* kind : {"BEFX", "SEFX", "SCFX", "PEFX"}) if (const auto* node = find(kind, effect); node && node->IsList()) collectProperties(*node, shared);
+            for (const auto& id : shared) result.erase(id);
+        }
+    }
     return result;
 }
 void DocumentEditor::dropControllers(const std::set<Guid>& ids) {
@@ -505,14 +521,27 @@ Guid DocumentEditor::CloneEvent(const Guid& event, const std::string& path, std:
     return result;
 }
 void DocumentEditor::RemoveEvent(const Guid& event) {
-    const auto ids = owned(event);
-    if (const auto other = user(ids)) throw FormatError("Event " + FormatGuid(event) + " is still used by " + formOf(*other) + " entry " + FormatGuid(*other));
-    const auto& body = require("EVTS", event).Require("EVTB").Data;
-    const bool counted = UnsignedAt(body, EventFields(body, version).Flags) & 1u;
-    erase(ids);
-    removeHashes(ids);
-    if (counted) countEvents(-1);
-    if (!GetPath(event).empty()) RemovePath(event);
+    Apply([&] {
+        const auto ids = owned(event);
+        for (const auto& id : ids) unlinkSidechains(id);
+        if (const auto other = user(ids)) throw FormatError("Event " + FormatGuid(event) + " is still used by " + formOf(*other) + " entry " + FormatGuid(*other));
+        const auto& body = require("EVTS", event).Require("EVTB").Data;
+        const bool counted = UnsignedAt(body, EventFields(body, version).Flags) & 1u;
+        const auto snapshot = GuidAt(body, EventFields::Snapshot);
+        std::set<Guid> mappings;
+        for (const auto& id : ids) if (const auto form = formOf(id); !form.empty()) {
+            const auto& node = require(form, id);
+            const auto* properties = node.IsList() ? node.Find("LIST", "PRPS") : nullptr;
+            if (properties) for (const auto& child : properties->Children) if (child.Id == "PROP") mappings.insert(GuidAt(child.Data, PropertyFields::Mapping));
+        }
+        const auto entries = ids.count(snapshot) ? GetSnapshotEntries(event) : std::vector<SnapshotEntry>{};
+        erase(ids);
+        removeHashes(ids);
+        for (const auto& entry : entries) releaseProperty(entry.Target, entry.Property);
+        dropMappings(mappings);
+        if (counted) countEvents(-1);
+        if (!GetPath(event).empty()) RemovePath(event);
+    });
 }
 
 void DocumentEditor::SetPath(const Guid& id, const std::string& path) {
