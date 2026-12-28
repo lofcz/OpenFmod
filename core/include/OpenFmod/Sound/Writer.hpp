@@ -39,6 +39,12 @@ std::string WriteFsb5Float(const std::vector<SampleInput>& samples);
 // `quality` is in [-10, 100] (default 30, matching FMOD Studio and SetupRegistry's first probe).
 std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality = 30);
 
+// Codecs this library can encode: PCM8, PCM16, PCM24, PCM32, PCMFLOAT, FADPCM, and Vorbis.
+bool CanEncode(CodecId codec);
+
+// Write a valid FSB5 v1 sound bank with any codec of `CanEncode`. Only Vorbis uses `quality`.
+std::string WriteFsb5(CodecId codec, const std::vector<SampleInput>& samples, int quality = 30);
+
 // Join encoded sections under an FSB5 v1 header with its hash. The names, or the
 // headers when there are none, are padded so that the data starts at a multiple of
 // 32 bytes: FMOD's runtime needs that.

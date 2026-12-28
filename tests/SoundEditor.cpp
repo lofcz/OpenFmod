@@ -3,6 +3,7 @@
 #include "OpenFmod/Bank/Sources.hpp"
 #include "OpenFmod/Binary/Reader.hpp"
 #include "OpenFmod/Binary/Md5.hpp"
+#include "OpenFmod/Sound/Decode.hpp"
 #include "OpenFmod/Sound/Writer.hpp"
 #include "Data/Writer.hpp"
 #include <algorithm>
@@ -169,6 +170,13 @@ void checkSoundChunks() {
     rejection([&] { readSources(broken); }, "Sound bank outside its SND chunk accepted");
 }
 
+double difference(const std::vector<float>& a, const std::vector<float>& b) {
+    require(a.size() == b.size(), "Encoded sample length differs");
+    double sum = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += std::pow(static_cast<double>(a[i]) - b[i], 2);
+    return std::sqrt(sum / static_cast<double>(a.size()));
+}
+
 void checkLayout() {
     require(Binary::FormatHex(Binary::Md5("")) == "d41d8cd98f00b204e9800998ecf8427e"
         && Binary::FormatHex(Binary::Md5("abc")) == "900150983cd24fb0d6963f7d28e17f72"
@@ -194,8 +202,29 @@ void checkLayout() {
         require((bank.Samples[0].Data.data() - bytes.data()) % 32 == 0 && bytes.size() % 32 == 0, "Sample data is not aligned");
     }
 }
+
+void checkEncoders() {
+    const std::vector samples{tone("mono", 1000), tone("stereo", 700, 2, 0.9f), tone("wide", 300, 3), tone("one", 1)};
+    const std::vector<std::pair<Sound::CodecId, double>> codecs{{Sound::CodecId::Pcm8, 0.004}, {Sound::CodecId::Pcm16, 2e-5},
+        {Sound::CodecId::Pcm24, 1e-7}, {Sound::CodecId::Pcm32, 1e-7}, {Sound::CodecId::PcmFloat, 0}, {Sound::CodecId::Fadpcm, 0.005}};
+    for (const auto& [codec, limit] : codecs) {
+        const auto bytes = Sound::WriteFsb5(codec, samples);
+        const auto bank = Sound::ReadBank(bytes);
+        require(bank.Codec == static_cast<std::uint32_t>(codec), "Wrong codec written");
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto error = difference(Sound::DecodeSample(bank, i), samples[i].Samples);
+            if (error > limit) throw std::runtime_error(std::string(Sound::CodecName(bank.Codec)) + " audio differs by " + std::to_string(error));
+        }
+    }
+    auto loud = tone("loud", 600, 1, 1.0f);
+    for (std::size_t i = 0; i < 600; ++i) loud.Samples[i] = i % 7 < 3 ? 1.0f : -1.0f;
+    const auto bytes = Sound::WriteFsb5(Sound::CodecId::Fadpcm, {loud});
+    require(difference(Sound::DecodeSample(Sound::ReadBank(bytes), 0), loud.Samples) < 0.05, "Loud FADPCM audio differs");
+    rejection([&] { Sound::WriteFsb5(Sound::CodecId::Mpeg, samples); }, "Codec without an encoder accepted");
+}
 }
 void CheckSoundEditor() {
     checkSoundChunks();
     checkLayout();
+    checkEncoders();
 }

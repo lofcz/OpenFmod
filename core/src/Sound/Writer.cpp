@@ -209,6 +209,89 @@ std::int16_t floatToPcm16(float value) {
     const long rounded = std::lround(static_cast<double>(clamped) * 32768.0);
     return static_cast<std::int16_t>(std::clamp<long>(rounded, -32768L, 32767L));
 }
+
+std::string encodeInteger(const SampleInput& input, std::size_t width) {
+    std::string result;
+    result.reserve(input.Samples.size() * width);
+    const double scale = std::ldexp(1.0, static_cast<int>(width) * 8 - 1);
+    for (const float value : input.Samples) {
+        if (!std::isfinite(value)) throw FormatError("Nonfinite PCM sample input");
+        auto rounded = std::llround(static_cast<double>(value) * scale);
+        rounded = std::clamp(rounded, static_cast<long long>(-scale), static_cast<long long>(scale) - 1);
+        if (width == 1) rounded += 128; // PCM8 is unsigned.
+        appendUnsigned(result, static_cast<std::uint64_t>(rounded), width);
+    }
+    return result;
+}
+
+// Blocks of 140 bytes per channel, as DecodeSample describes. Every group of 32
+// frames takes the predictor and shift with the least squared error.
+std::string encodeFadpcm(const SampleInput& input) {
+    constexpr std::size_t kFrames = 256;
+    constexpr std::array<std::array<std::int32_t, 2>, 5> kPredictors{{{0, 0}, {60, 0}, {122, 60}, {115, 52}, {98, 55}}};
+    const std::size_t frames = input.Samples.size() / input.Channels;
+    const std::size_t blocks = (frames + kFrames - 1) / kFrames;
+    std::string result;
+    result.reserve(blocks * input.Channels * 140);
+    for (std::size_t block = 0; block < blocks; ++block) {
+        for (std::size_t channel = 0; channel < input.Channels; ++channel) {
+            const auto read = [&](std::size_t frame) -> std::int32_t {
+                return frame < frames ? floatToPcm16(input.Samples[frame * input.Channels + channel]) : 0;
+            };
+            const std::size_t first = block * kFrames;
+            std::int32_t last = block ? read(first - 1) : 0;
+            std::int32_t older = block ? read(first - 2) : 0;
+            const auto header = std::array<std::int32_t, 2>{last, older};
+            std::uint32_t predictors = 0;
+            std::uint32_t shifts = 0;
+            std::string words;
+            for (std::size_t group = 0; group < 8; ++group) {
+                std::int64_t least = std::numeric_limits<std::int64_t>::max();
+                std::array<std::int32_t, 2> state{};
+                std::array<std::uint32_t, 4> chosen{};
+                std::uint32_t predictor = 0;
+                std::uint32_t shift = 0;
+                for (std::uint32_t candidate = 0; candidate < kPredictors.size(); ++candidate) {
+                    for (std::uint32_t bits = 0; bits < 14; ++bits) {
+                        const std::int32_t scale = std::int32_t{1} << (6 + bits);
+                        std::int32_t h1 = last;
+                        std::int32_t h2 = older;
+                        std::int64_t error = 0;
+                        std::array<std::uint32_t, 4> packed{};
+                        for (std::size_t index = 0; index < 32 && error < least; ++index) {
+                            const std::int32_t target = read(first + group * 32 + index);
+                            const std::int32_t predicted = h1 * kPredictors[candidate][0] - h2 * kPredictors[candidate][1];
+                            const auto residual = static_cast<double>(target * 64 - predicted) / scale;
+                            const auto nibble = static_cast<std::int32_t>(std::clamp(std::lround(residual), -8L, 7L));
+                            const std::int32_t decoded = std::clamp((nibble * scale + predicted) >> 6, -32768, 32767);
+                            const std::int64_t difference = decoded - target;
+                            error += difference * difference;
+                            packed[index / 8] |= (static_cast<std::uint32_t>(nibble) & 0x0Fu) << (index % 8 * 4);
+                            h2 = h1;
+                            h1 = decoded;
+                        }
+                        if (error >= least) continue;
+                        least = error;
+                        state = {h1, h2};
+                        chosen = packed;
+                        predictor = candidate;
+                        shift = bits;
+                    }
+                }
+                last = state[0];
+                older = state[1];
+                predictors |= predictor << (group * 4);
+                shifts |= shift << (group * 4);
+                for (const auto word : chosen) appendUnsigned(words, word, 4);
+            }
+            appendUnsigned(result, predictors, 4);
+            appendUnsigned(result, shifts, 4);
+            for (const auto value : header) appendUnsigned(result, static_cast<std::uint32_t>(value), 2);
+            result.append(words);
+        }
+    }
+    return result;
+}
 }
 
 std::string WriteFsb5Pcm16(const std::vector<Pcm16SampleInput>& samples) {
@@ -407,6 +490,54 @@ std::string WriteFsb5Vorbis(const std::vector<SampleInput>& samples, int quality
         encoded.push_back(std::move(item));
     }
     return writeFsb5(CodecId::Vorbis, encoded);
+}
+
+bool CanEncode(CodecId codec) {
+    switch (codec) {
+    case CodecId::Pcm8:
+    case CodecId::Pcm16:
+    case CodecId::Pcm24:
+    case CodecId::Pcm32:
+    case CodecId::PcmFloat:
+    case CodecId::Fadpcm:
+    case CodecId::Vorbis:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::string WriteFsb5(CodecId codec, const std::vector<SampleInput>& samples, int quality) {
+    if (codec == CodecId::Pcm16) return WriteFsb5Pcm16(samples);
+    if (codec == CodecId::PcmFloat) return WriteFsb5Float(samples);
+    if (codec == CodecId::Vorbis) return WriteFsb5Vorbis(samples, quality);
+    if (!CanEncode(codec)) {
+        throw FormatError(std::string("No encoder for codec ") + CodecName(static_cast<std::uint32_t>(codec)));
+    }
+    std::vector<EncodedSample> encoded;
+    encoded.reserve(samples.size());
+    for (const auto& input : samples) {
+        if (!input.Channels || input.Channels > 255) throw FormatError("Invalid sample channel count");
+        if (input.Samples.empty() || input.Samples.size() % input.Channels != 0) {
+            throw FormatError("Sample count must be a positive multiple of channel count");
+        }
+        const std::size_t totalFrames = input.Samples.size() / input.Channels;
+        if (totalFrames > 0x3FFFFFFFu) throw FormatError("Sample exceeds FSB5 frame limit");
+        EncodedSample item;
+        item.Name = input.Name;
+        item.Rate = input.Rate;
+        item.Channels = input.Channels;
+        item.Frames = static_cast<std::uint32_t>(totalFrames);
+        item.Repeat = input.Repeat;
+        item.Cues = input.Cues;
+        item.Peak = input.Peak;
+        if (codec == CodecId::Fadpcm) item.Payload = encodeFadpcm(input);
+        else if (codec == CodecId::Pcm8) item.Payload = encodeInteger(input, 1);
+        else if (codec == CodecId::Pcm24) item.Payload = encodeInteger(input, 3);
+        else item.Payload = encodeInteger(input, 4);
+        encoded.push_back(std::move(item));
+    }
+    return writeFsb5(codec, encoded);
 }
 
 std::string JoinFsb5(CodecId codec, std::uint32_t dataVersion, std::size_t sampleCount,
