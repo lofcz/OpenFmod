@@ -31,6 +31,12 @@ public:
         float Gain{};
         std::optional<MixMatrix> Matrix;
         SpeakerMode InputLayout{};
+        // Like a fader, a send whose bus sounds takes 64 frames to a new gain.
+        float Level{};
+        float Goal{};
+        float Step{};
+        std::uint32_t Ramp{};
+        void Add(const float* input, float* output, std::size_t frames, std::size_t outputChannels);
     };
     // How long sends are under way; not less than one rendered block for a send
     // to a child of its own bus. FMOD's take one mix block.

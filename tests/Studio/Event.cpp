@@ -110,9 +110,11 @@ void CheckEvent() {
         ev->Start();
         std::vector<float> out(2 * 100);
         sys.Render(out.data(), 100);
-        std::vector<float> tail(2 * 10);
-        sys.Render(tail.data(), 10);
+        // The bus takes 64 frames to reach the gain of its last update.
+        std::vector<float> tail(2 * 70);
+        sys.Render(tail.data(), 70);
         // At 2x pitch, 100 ms of real time advances the 200 ms attack to 0 dB (gain ~1).
+        // Without it the attack would still be 30 ms from its end.
         if (tail.back() < 0.8f) throw std::runtime_error("Event without timeline did not update timelineRate from bus pitch");
     }
 
@@ -1705,5 +1707,4 @@ void CheckEvent() {
                 throw std::runtime_error("Group Bus Virtualize did not un-virtualize remaining instances");
             }
         }
-    }
-}
+    }}

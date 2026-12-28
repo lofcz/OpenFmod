@@ -32,14 +32,14 @@ struct Graph::Bus {
         for (const auto* bus = this; bus; bus = bus->parentBus) {
             const auto passes = [](const std::vector<Processor>& chain) {
                 for (const auto& item : chain) {
-                    if (const auto send = std::get_if<std::shared_ptr<Send>>(&item)) { if ((*send)->Gain) return false; }
+                    if (const auto send = std::get_if<std::shared_ptr<Send>>(&item)) { if ((*send)->Gain || (*send)->Level) return false; }
                     else if (const auto transform = std::get_if<std::shared_ptr<IAudioTransform>>(&item)) { if ((*transform)->Remembers()) return false; }
                     else return false;
                 }
                 return true;
             };
             if (!passes(bus->before)) return false;
-            if (bus->gain == 0) return true;
+            if (bus->gain == 0 && !bus->ramp) return true;
             if (!passes(bus->after)) return false;
         }
         return false;
@@ -51,7 +51,33 @@ struct Graph::Bus {
     std::vector<float> scratch;
     std::vector<float> arriving;
     std::size_t arrivalStart{};
+    // A gain that changes while the bus sounds takes 64 frames to arrive, a
+    // straight line that starts at the old one, as measured with FMOD 2.1.7.
+    void setGain(float value) {
+        if (gain == value) return;
+        gain = value;
+        if (!heard || paused) return settleGain();
+        ramp = 64;
+        increment = (gain - currentGain) / static_cast<float>(ramp);
+    }
+    void settleGain() {
+        currentGain = gain;
+        ramp = 0;
+    }
+    void applyGain(std::size_t channels) {
+        auto* value = buffer.data();
+        auto* const end = value + buffer.size();
+        for (; ramp && value != end; value += channels) {
+            for (std::size_t channel = 0; channel < channels; ++channel) value[channel] *= currentGain;
+            currentGain = --ramp ? currentGain + increment : gain;
+        }
+        if (gain != 1) for (; value != end; ++value) *value *= gain;
+    }
     float gain{1};
+    float currentGain{1};
+    float increment{};
+    std::uint32_t ramp{};
+    bool heard{};
     bool hasSignal{};
     bool paused{};
     bool silenced{};
@@ -186,9 +212,17 @@ bool Graph::HasVoices(std::uint64_t bus) const {
     const auto lock = mixer.lockAccess();
     return !mixer.voices.empty();
 }
+void Graph::Send::Add(const float* input, float* output, std::size_t frames, std::size_t outputChannels) {
+    const auto inputChannels = Matrix->GetInputChannels();
+    for (; Ramp && frames; --frames, input += inputChannels, output += outputChannels) {
+        Matrix->Add(input, output, 1, Level);
+        Level = --Ramp ? Level + Step : Goal;
+    }
+    if (frames && Level) Matrix->Add(input, output, frames, Level);
+}
 void Graph::SetGain(std::uint64_t bus, float gain) {
     if (!std::isfinite(gain) || gain < 0) throw FormatError("Invalid audio bus gain");
-    requireBus(bus).gain = gain;
+    requireBus(bus).setGain(gain);
 }
 void Graph::SetSendDelay(std::size_t frames) { sendDelay = frames; }
 std::size_t Graph::GetSendDelay() const { return sendDelay; }
@@ -291,9 +325,18 @@ void Graph::Render(float* stereo, std::size_t frames) {
             silenceTaps(node.before);
             silenceTaps(node.after);
             node.hasSignal = false;
+            if (!node.paused) {
+                node.heard = false;
+                node.settleGain();
+            }
             continue;
         }
-        if (!node.hasSignal && node.before.empty() && node.after.empty()) continue;
+        const bool sounded = node.heard;
+        node.heard = node.hasSignal || !node.before.empty() || !node.after.empty();
+        if (!node.heard) {
+            node.settleGain();
+            continue;
+        }
         if (!node.hasSignal) {
             std::fill(node.buffer.begin(), node.buffer.end(), 0.0f);
             node.hasSignal = true;
@@ -303,7 +346,15 @@ void Graph::Render(float* stereo, std::size_t frames) {
             for (const auto& processor : chain) {
                 if (const auto route = std::get_if<std::shared_ptr<Send>>(&processor)) {
                     auto& send = **route;
-                    if (!send.Gain) continue;
+                    if (!sounded) {
+                        send.Level = send.Goal = send.Gain;
+                        send.Ramp = 0;
+                    } else if (send.Goal != send.Gain) {
+                        send.Goal = send.Gain;
+                        send.Ramp = 64;
+                        send.Step = (send.Goal - send.Level) / static_cast<float>(send.Ramp);
+                    }
+                    if (!send.Level && !send.Ramp) continue;
                     auto& destination = requireBus(send.Destination);
                     if (destination.paused || destination.isSilenced()) continue;
                     if (!send.Matrix || send.InputLayout != layout) {
@@ -316,13 +367,13 @@ void Graph::Render(float* stereo, std::size_t frames) {
                         const auto offset = destination.arrivalStart;
                         const auto end = offset + frames * SpeakerChannels(destination.layout);
                         if (destination.arriving.size() < end) destination.arriving.resize(end);
-                        send.Matrix->Add(node.buffer.data(), destination.arriving.data() + offset, frames, send.Gain);
+                        send.Add(node.buffer.data(), destination.arriving.data() + offset, frames, SpeakerChannels(destination.layout));
                     } else {
                         if (!destination.hasSignal) {
                             std::fill(destination.buffer.begin(), destination.buffer.end(), 0.0f);
                             destination.hasSignal = true;
                         }
-                        send.Matrix->Add(node.buffer.data(), destination.buffer.data(), frames, send.Gain);
+                        send.Add(node.buffer.data(), destination.buffer.data(), frames, SpeakerChannels(destination.layout));
                     }
                 } else if (const auto stereoProcessor = std::get_if<std::shared_ptr<IAudioProcessor>>(&processor)) {
                     if (layout != SpeakerMode::Stereo) throw FormatError("Stereo processor received a different channel layout");
@@ -345,7 +396,7 @@ void Graph::Render(float* stereo, std::size_t frames) {
             }
         };
         process(node.before);
-        if (node.gain != 1) for (auto& value : node.buffer) value *= node.gain;
+        node.applyGain(SpeakerChannels(layout));
         process(node.after);
         for (const auto value : node.buffer) {
             if (!std::isfinite(value)) throw FormatError("Nonfinite audio graph output");

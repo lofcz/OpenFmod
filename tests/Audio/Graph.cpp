@@ -396,6 +396,8 @@ void CheckAudioGraph() {
             throw std::runtime_error("BusGraph::prune removed an unscoped bus with an active looping voice");
         }
         extMixer.Stop(loopVoice);
+        // Nothing sounds in this block, so the next volume applies at once.
+        studioGraph.Render(out.data(), 16);
 
         // Reload, bind extBusId to a live scope, let a finite voice end, then unload:
         // the unscoped bus must stay alive until the scope itself is removed.
@@ -645,5 +647,64 @@ void CheckAudioGraph() {
 
         sys.UnloadBank(loaded2);
         sys.Render(out.data(), 64);
+    }
+    {
+        // As measured with FMOD 2.1.7, a fader and a send that change while they
+        // sound take 64 frames to their new gain, starting with the old one.
+        using namespace OpenFmod::Audio;
+        const auto constant = [] {
+            auto pcm = std::make_shared<PcmData>();
+            pcm->Layout = {48000, 2, 4096};
+            pcm->Samples.assign(8192, 1.0f);
+            return std::make_unique<PcmSource>(pcm);
+        };
+        std::vector<float> heard(2 * 100);
+        const auto ramps = [&](float from, float to, const char* message) {
+            for (std::size_t frame = 0; frame < 100; ++frame) {
+                const auto wanted = from + (to - from) * std::min(1.f, static_cast<float>(frame) / 64);
+                if (std::abs(heard[2 * frame] - wanted) > 1e-5f || heard[2 * frame] != heard[2 * frame + 1]) throw std::runtime_error(message);
+            }
+        };
+        Graph faders(48000);
+        const auto bus = faders.AddBus(0);
+        faders.GetMixer(bus).Play(constant());
+        faders.SetGain(bus, 0.75f);
+        faders.Render(heard.data(), 100);
+        ramps(0.75f, 0.75f, "A gain set before a bus sounds did not apply at once");
+        faders.SetGain(bus, 0.25f);
+        faders.Render(heard.data(), 40);
+        faders.Render(heard.data() + 80, 60);
+        ramps(0.75f, 0.25f, "A fader jumped to its new gain or depends on block boundaries");
+        faders.SetGain(bus, 0);
+        faders.Render(heard.data(), 100);
+        ramps(0.25f, 0, "A closing fader cut its sound off");
+        faders.SetGain(bus, 1);
+        faders.Render(heard.data(), 100);
+        ramps(0, 1, "An opening fader jumped");
+        faders.SetPaused(bus, true);
+        faders.Render(heard.data(), 100);
+        faders.SetGain(bus, 0.5f);
+        faders.SetPaused(bus, false);
+        faders.Render(heard.data(), 100);
+        ramps(0.5f, 0.5f, "A gain set during a pause did not apply at once");
+
+        Graph sending(48000);
+        const auto from = sending.AddBus(0), to = sending.AddBus(0);
+        auto send = std::make_shared<Graph::Send>();
+        send->Destination = to;
+        send->Gain = 1;
+        sending.AddSend(from, ProcessingStage::BeforeFader, send);
+        sending.AddDependency(from, to);
+        sending.SetGain(from, 0);
+        sending.GetMixer(from).Play(constant());
+        sending.Render(heard.data(), 100);
+        ramps(1, 1, "The first block of a send did not have its gain");
+        send->Gain = 0.5f;
+        sending.Render(heard.data(), 40);
+        sending.Render(heard.data() + 80, 60);
+        ramps(1, 0.5f, "A send jumped to its new gain or depends on block boundaries");
+        send->Gain = 0;
+        sending.Render(heard.data(), 100);
+        ramps(0.5f, 0, "A closing send cut its sound off");
     }
 }

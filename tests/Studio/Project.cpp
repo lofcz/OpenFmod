@@ -70,25 +70,34 @@ void CheckProject() {
     std::array<float, 32> silent{};
     graph.Render(silent.data(), 16);
     auto pcm = std::make_shared<OpenFmod::Audio::PcmData>();
-    pcm->Layout = {48000, 2, 32};
-    pcm->Samples.assign(64, 1);
-    graph.GetMixer(group, scope1).Play(std::make_unique<OpenFmod::Audio::PcmSource>(pcm));
+    pcm->Layout = {48000, 2, 1024};
+    pcm->Samples.assign(2048, 1);
+    const auto voice = graph.GetMixer(group, scope1).Play(std::make_unique<OpenFmod::Audio::PcmSource>(pcm));
+    // A sounding bus takes 64 frames to reach a new gain.
+    const auto settle = [&graph] {
+        std::array<float, 128> passed{};
+        graph.Render(passed.data(), 64);
+    };
     graph.SetVolume(group, 0.5f, scope1);
     graph.SetSnapshots({{group, 0, {0, -80, 50, false}}});
     graph.Render(silent.data(), 16);
     for (const auto value : silent) if (std::abs(value - 0.25f) > 0.0001f) throw std::runtime_error("Snapshot did not preserve user bus volume");
     graph.SetSnapshots({});
+    settle();
     graph.Render(silent.data(), 16);
     for (const auto value : silent) if (std::abs(value - 0.5f) > 0.0001f) throw std::runtime_error("Removing snapshot did not restore bus volume");
-    graph.GetMixer(group, scope1).Play(std::make_unique<OpenFmod::Audio::PcmSource>(pcm));
     graph.SetLevels(group, -6.0206f, 0, scope1);
+    settle();
     graph.Render(silent.data(), 16);
     for (const auto value : silent) if (std::abs(value - 0.25f) > 0.0001f) throw std::runtime_error("Animated bus gain replaced user volume");
     graph.SetSnapshots({{group, 0, {0, -80, 50, false}}});
+    settle();
     graph.Render(silent.data(), 16);
     for (const auto value : silent) if (std::abs(value - 0.125f) > 0.0001f) throw std::runtime_error("Snapshot ignored animated bus gain");
     graph.SetSnapshots({});
     graph.SetLevels(group, 0, 0, scope1);
+    graph.GetMixer(group, scope1).Stop(voice);
+    settle();
     const auto nested = graph.CreateScope(event, scope1, group);
     graph.GetMixer(group, nested).Play(std::make_unique<OpenFmod::Audio::PcmSource>(pcm));
     graph.SetVolume(group, 0.25f, nested);
