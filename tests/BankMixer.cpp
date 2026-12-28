@@ -1,6 +1,7 @@
 #include "OpenFmod/Bank/Builder.hpp"
 #include "OpenFmod/Bank/Container.hpp"
 #include "OpenFmod/Bank/DocumentEditor.hpp"
+#include "OpenFmod/Bank/DocumentJson.hpp"
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Runtime/Event.hpp"
@@ -468,6 +469,48 @@ void checkModulators(std::uint32_t version) {
     const auto rest = fixture.Read();
     require(rest.Modulators.empty() && rest.Controllers.empty() && rest.Curves.empty() && rest.Effects.empty(), "Removed event leaves modulators or effects");
 }
+void checkJson(std::uint32_t version) {
+    Fixture fixture(version);
+    auto& editor = fixture.Editor;
+    const auto plain = settled(fixture, {"event:/High"});
+    Bank::ApplyOperations(editor, R"([
+        {"op": "clone-event", "as": "e", "event": "event:/High", "path": "event:/Copy"},
+        {"op": "add-bus", "as": "sfx", "parent": "bus:/", "name": "SFX", "children": ["$e"], "volume_db": -3},
+        {"op": "add-bus", "as": "verb", "parent": "$sfx", "name": "Verb", "return": true},
+        {"op": "add-effect", "bus": "$verb", "effect": "reverb", "parameters": {"decay_ms": 800, "dry_db": -80}},
+        {"op": "add-effect", "as": "gain", "bus": "$e.track", "effect": "gain", "parameters": {"gain_db": -6}, "after_fader": true},
+        {"op": "add-send", "as": "send", "bus": "$e.master", "return": "bus:/SFX/Verb", "level_db": -80, "after_fader": true},
+        {"op": "add-effect", "as": "comp", "bus": "bus:/SFX", "effect": "compressor", "bypass": true},
+        {"op": "add-sidechain", "as": "key", "bus": "$verb", "compressors": ["$comp"]},
+        {"op": "add-vca", "as": "vca", "name": "Sfx", "buses": ["bus:/SFX"], "volume_db": -1},
+        {"op": "add-snapshot", "as": "snap", "path": "snapshot:/Duck", "priority": 3, "entries": [{"target": "bus:/SFX", "property": "volume", "value": -13}]},
+        {"op": "set-snapshot", "snapshot": "$snap", "intensity": 100, "blending": false},
+        {"op": "add-parameter", "as": "p", "event": "$snap", "name": "x"},
+        {"op": "add-automation", "event": "$snap", "target": "$snap", "entry": "bus:/SFX", "property": "volume", "parameter": "$p", "points": [{"position": 0, "value": -13}, {"position": 1, "value": 0}]},
+        {"op": "add-modulator", "as": "m", "target": "$snap", "property": "intensity", "kind": "adsr", "peak": 100, "sustain": 100, "release_ms": 200},
+        {"op": "set-modulator", "modulator": "$m", "attack_ms": 5},
+        {"op": "add-modulator", "target": "$gain", "property": "gain_db", "kind": "oscillator", "waveform": "square", "rate": 0.01, "depth": 0},
+        {"op": "add-automation", "event": "$e", "target": "$send", "property": "level", "points": [{"position": 0, "value": -80}]},
+        {"op": "rename-bus", "bus": "$verb", "name": "Room"}
+    ])");
+    // -6 of the gain, -13 of the snapshot instead of -3, -1 of the VCA.
+    requireNear(decibels(settled(fixture, {"snapshot:/Duck", "event:/Copy"}), plain), -20, "JSON operations");
+    require(settled(fixture, {"event:/High"}) == plain, "JSON operations changed another event");
+    const auto json = Bank::ExportProject(editor.Save());
+    for (const auto* part : {"\"effect\":\"reverb\"", "\"decay_ms\":800", "\"path\":\"bus:/SFX/Room\"", "\"return\":\"bus:/SFX/Room\"", "\"kind\":\"sidechain\"", "\"path\":\"vca:/Sfx\"",
+        "\"priority\":3", "\"target\":\"bus:/SFX\",\"property\":\"volume\",\"value\":-13", "\"kind\":\"adsr\"", "\"release_ms\":200", "\"waveform\":\"square\"", "\"property\":\"level\"", "\"value\":-13"}) {
+        require(json.find(part) != std::string::npos, std::string("Export lacks ") + part);
+    }
+    // One wrong operation undoes the whole list.
+    fixture.Reject("Failed list of operations applied", [&](auto& target) {
+        Bank::ApplyOperations(target, R"([{"op": "add-bus", "parent": "bus:/", "name": "New"}, {"op": "remove-bus", "bus": "bus:/SFX"}])");
+    });
+    for (const auto* wrong : {R"([{"op": "add-effect", "bus": "bus:/SFX", "effect": "nothing"}])", R"([{"op": "add-effect", "bus": "bus:/SFX", "effect": "gain", "parameters": {"gain_db": "loud"}}])",
+        R"([{"op": "add-modulator", "target": "bus:/SFX", "property": "volume", "kind": "wobble"}])", R"([{"op": "set-snapshot-entry", "snapshot": "snapshot:/Duck", "target": "bus:/SFX", "property": "colour", "value": 1}])",
+        R"([{"op": "add-bus", "parent": "bus:/", "name": "A/B"}])", R"([{"op": "set-vca", "vca": "bus:/SFX", "volume_db": 1}])", R"([{"op": "remove-snapshot", "snapshot": "event:/High"}])"}) {
+        fixture.Reject(std::string("Accepted ") + wrong, [&](auto& target) { Bank::ApplyOperations(target, wrong); });
+    }
+}
 // A bank beside it may still need what was removed.
 void checkCompanions() {
     Fixture fixture(142);
@@ -499,6 +542,7 @@ void CheckBankMixer() {
             checkBuses(version);
             checkSnapshots(version);
             checkModulators(version);
+            checkJson(version);
         } catch (const std::exception& error) {
             throw std::runtime_error("FEV " + std::to_string(version) + ": " + error.what());
         }

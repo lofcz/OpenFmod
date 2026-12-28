@@ -2,8 +2,10 @@
 #include "OpenFmod/Bank/Inspector.hpp"
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Timeline/Playback/Bounds.hpp"
+#include "DocumentJsonMix.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -211,6 +213,8 @@ public:
             out.Close('}');
         }
         out.Close(']');
+        Detail::MixExport<Output>(out, project).WriteLists([&](const Guid& id) { identify(id); }, [&](std::string_view name, const Guid& id) { reference(name, id); },
+            [&](const auto& properties, std::string_view form, std::uint32_t type) { writeCurves(properties, form, type); });
         out.Name("paths"); out.Open('[');
         for (const auto& entry : catalog) {
             out.Open('{');
@@ -232,15 +236,18 @@ private:
         if (path != paths.end()) out.Field(name, path->second);
         else out.Field(name, id);
     }
-    void writeCurves(const std::map<std::uint32_t, Studio::Property>& properties) {
+    void writeCurves(const std::map<std::uint32_t, Studio::Property>& properties, std::string_view form = {}, std::uint32_t type = 0) {
         if (properties.empty()) return;
         out.Name("automation"); out.Open('[');
         for (const auto& [number, property] : properties) for (const auto& id : property.Curves) {
             out.Open('{');
             out.Field("id", id);
-            out.Field("property", propertyName(number));
+            out.Field("property", form.empty() ? propertyName(number) : Detail::PropertyName(form, type, number));
             const auto controller = project.Controllers.find(id);
-            if (controller != project.Controllers.end()) out.Field("curve", controller->second.CurveId);
+            if (controller != project.Controllers.end()) {
+                out.Field("curve", controller->second.CurveId);
+                writePoints(property, controller->second);
+            }
             out.Close('}');
         }
         out.Close(']');
@@ -248,7 +255,32 @@ private:
         for (const auto& [number, property] : properties) for (const auto& id : property.Modulators) {
             out.Open('{');
             out.Field("id", id);
-            out.Field("property", propertyName(number));
+            out.Field("property", form.empty() ? propertyName(number) : Detail::PropertyName(form, type, number));
+            out.Close('}');
+        }
+        out.Close(']');
+    }
+    // In the units of the property, as add-automation takes them.
+    void writePoints(const Studio::Property& property, const Studio::Controller& controller) {
+        const auto curve = project.Curves.find(controller.CurveId);
+        const auto mapping = project.Mappings.find(property.MappingId);
+        if (curve == project.Curves.end() || mapping == project.Mappings.end()) return;
+        const bool ticks = std::any_of(project.Timelines.begin(), project.Timelines.end(), [&](const auto& entry) {
+            const auto& ids = entry.second.Controllers;
+            return std::find(ids.begin(), ids.end(), controller.Id) != ids.end();
+        });
+        out.Name("points"); out.Open('[');
+        for (const auto& point : curve->second.GetPoints()) {
+            out.Open('{');
+            if (ticks) out.Field("position", point.Coordinate);
+            else {
+                float position{};
+                std::memcpy(&position, &point.Coordinate, sizeof(position));
+                out.Field("position", position);
+            }
+            out.Field("value", mapping->second.Transform(point.Value));
+            out.Field("tension", point.Tension);
+            out.Field("interpolation", static_cast<std::uint32_t>(point.Type));
             out.Close('}');
         }
         out.Close(']');
@@ -411,6 +443,8 @@ private:
         out.Field("stealing", bus.StealingMode);
         out.Field("effects", static_cast<std::uint32_t>(bus.PreEffects.size() + bus.PostEffects.size()));
         writeCurves(bus.Properties);
+        Detail::MixExport<Output>(out, project).WriteChain(bus, [&](std::string_view name, const Guid& target) { reference(name, target); },
+            [&](const auto& properties, std::string_view form, std::uint32_t type) { writeCurves(properties, form, type); });
         out.Close('}');
     }
     void writeParameter(const Guid& id, const Studio::Parameter& parameter) {
@@ -703,15 +737,9 @@ private:
         }
         return result;
     }
-    static AutomatedProperty property(Fields& fields) {
-        const auto name = fields.Text("property").value_or("");
-        if (name == "volume") return AutomatedProperty::Volume;
-        if (name == "pitch") return AutomatedProperty::Pitch;
-        if (name == "fade") return AutomatedProperty::Fade;
-        if (name == "start_offset") return AutomatedProperty::StartOffset;
-        throw FormatError("Unknown property: " + name);
-    }
     Guid apply(const std::string& kind, Fields& fields) {
+        Detail::MixOperations<Fields> mix(editor, fields);
+        if (const auto result = mix.Run(kind)) return *result;
         if (kind == "add-wave" || kind == "set-wave") {
             const auto bank = fields.Whole<std::uint32_t>("bank").value_or(0);
             const auto sample = fields.Whole<std::uint32_t>("sample");
@@ -805,7 +833,10 @@ private:
         else if (kind == "attach-parameter") editor.AttachParameter(fields.RequireId("event"), fields.RequireId("parameter"));
         else if (kind == "remove-parameter") editor.RemoveParameter(fields.RequireId("event"), fields.RequireId("parameter"));
         else if (kind == "set-parameter") editor.SetParameter(fields.RequireId("parameter"), parameterChanges(fields));
-        else if (kind == "add-automation") return editor.AddAutomation(fields.RequireId("event"), fields.RequireId("target"), property(fields), fields.Id("parameter"), points(fields));
+        else if (kind == "add-automation") {
+            const auto target = fields.RequireId("target");
+            return editor.AddAutomation(fields.RequireId("event"), target, mix.Property(target), fields.Id("parameter"), points(fields));
+        }
         else if (kind == "set-automation") editor.SetAutomation(fields.RequireId("automation"), points(fields));
         else if (kind == "remove-automation") editor.RemoveAutomation(fields.RequireId("automation"));
         else throw FormatError("Unknown operation");
@@ -821,5 +852,9 @@ std::string ExportProject(std::string_view bank, std::string_view strings) {
     if (!strings.empty()) catalog = ReadCatalog(ReadContainer(strings).Require("LIST", "PROJ").Require("STDT").Data(strings));
     return Exporter(project, std::move(catalog)).Run();
 }
-std::string ApplyOperations(DocumentEditor& editor, std::string_view json) { return Operations(editor).Run(json); }
+std::string ApplyOperations(DocumentEditor& editor, std::string_view json) {
+    std::string result;
+    editor.Apply([&] { result = Operations(editor).Run(json); });
+    return result;
+}
 }

@@ -112,14 +112,14 @@ openfmod-bank render \
 ```
 
 ### 8. `export-project`
-Writes everything a bank says about its events (timeline, instruments, playlists, markers, loop regions, transitions, tempo, parameter sheets, automation), buses, parameters, waves and paths as JSON, with the GUIDs that edits refer to.
+Writes everything a bank says about its events (timeline, instruments, playlists, markers, loop regions, transitions, tempo, parameter sheets, automation with its points), buses with their effects, sends and sidechains, VCAs, snapshots, modulators, parameters, waves and paths as JSON, with the GUIDs that edits refer to.
 
 ```bash
 openfmod-bank export-project <input.bank> [--strings <input.strings.bank>]
 ```
 
 ### 9. `edit-bank`
-Applies a JSON array of operations to a bank of FEV 134 to 143 and, when paths change, to its strings bank. Records change only where an operation applies; everything else, unknown chunks included, stays byte for byte. The result is read back and checked, and nothing is written when a reference would dangle. `--with` names banks that are loaded beside it: they may resolve references, and they must agree on objects that both contain.
+Applies a JSON array of operations to a bank of FEV 134 to 143 and, when paths change, to its strings bank. Records change only where an operation applies; everything else, unknown chunks included, stays byte for byte. The result is read back and checked, and nothing is written when an operation fails or a reference would dangle. `--with` names banks that are loaded beside it: they may resolve references, and they must agree on objects that both contain.
 
 ```bash
 openfmod-bank edit-bank Sounds.bank operations.json Sounds.new.bank \
@@ -155,9 +155,45 @@ Objects are named by path, by GUID in braces, or as `$name` after an earlier ope
 | `add-loop-region`, `loop-instrument`, `set-loop-region`, `remove-loop-region` | `start`, `length`, `region` |
 | `set-transition`, `remove-transition` | `start`, `end`, `destination`, `probability`, `condition` |
 | `add-tempo-marker`, `set-tempo-marker`, `remove-tempo-marker` | `position`, `bpm`, `numerator`, `denominator` |
-| `set-bus` | `volume_db`, `pitch_semitones`, `max_instances`, `stealing`, `parent` |
+| `set-bus` | `volume_db`, `pitch_semitones`, `max_instances`, `stealing`, `parent` (the paths of the bus and of those below it follow) |
 | `add-parameter`, `attach-parameter`, `set-parameter`, `remove-parameter` | `name`, `min`, `max`, `default`, `seek_speed`, `descending_seek_speed` (up to FEV 142), `labels` (from FEV 139) |
-| `add-automation`, `set-automation`, `remove-automation` | `target`, `property` (volume, pitch, fade, start_offset), `parameter` (else the timeline), `points` (`position`, `value` in dB, semitones, percent or 0 to 1, `tension`, `interpolation`) |
+| `add-automation`, `set-automation`, `remove-automation` | `target`, `property` (see below), `parameter` (else the timeline), `points` (`position`, `value` in the units of the property, `tension`, `interpolation`) |
+
+#### Effects, mixer, snapshots and modulators
+
+| Operations | Members besides the object |
+|---|---|
+| `add-effect` | `bus`, `effect` (a name from the list below, or an effect that exists, which is then shared), `after_fader`, `index` on that side of the fader, `bypass`, `parameters` |
+| `set-effect` | `effect`, `bypass`, `parameters` by name or number |
+| `move-effect`, `remove-effect`, `split-effect` | `bus`, `effect` (sends and sidechains too, except for `split-effect`); `to` another bus, `after_fader`, `index` |
+| `add-send`, `set-send` | `bus` and place as in `add-effect`, or `send`; `return`, `level_db`, `bypass` |
+| `add-sidechain`, `set-sidechain` | `bus` and place, or `sidechain`; `compressors` that listen to it, `level_db` (from FEV 136). FMOD connects a sidechain within the mixer or within one event, not across |
+| `add-bus` | `parent`, `name`, `return`, `children` (buses and events that play into it from now on), `volume_db`, `pitch_semitones`. Below a track or master track of an event it is a track without a name |
+| `rename-bus`, `remove-bus` | `bus`, `name` |
+| `add-vca`, `set-vca`, `remove-vca` | `name` or `vca`, `buses`, `volume_db` |
+| `add-snapshot`, `set-snapshot` | `path` or `snapshot`, `blending` (else it overrides), `intensity` in percent, `priority` (higher is applied later), `entries` for a new one |
+| `clone-snapshot`, `remove-snapshot` | `snapshot`, `path` |
+| `set-snapshot-entry`, `remove-snapshot-entry` | `snapshot`, `target` in the mixer, `property`, `value` |
+| `add-modulator`, `set-modulator`, `remove-modulator` | `target`, `property`, `kind` and its settings, or `modulator` |
+
+```json
+[
+  {"op": "add-bus", "as": "sfx", "parent": "bus:/", "name": "Mod", "children": ["event:/SFX/Door"]},
+  {"op": "add-effect", "as": "low", "bus": "$sfx", "effect": "lowpass", "parameters": {"cutoff": 4000}},
+  {"op": "add-bus", "as": "room", "parent": "$sfx", "name": "Room", "return": true},
+  {"op": "add-effect", "bus": "$room", "effect": "reverb", "parameters": {"decay_ms": 900, "dry_db": -80}},
+  {"op": "add-send", "bus": "$sfx", "after_fader": true, "return": "$room", "level_db": -9},
+  {"op": "add-snapshot", "as": "muffled", "path": "snapshot:/Muffled",
+   "entries": [{"target": "$low", "property": "cutoff", "value": 400}]},
+  {"op": "add-modulator", "target": "$muffled", "property": "intensity", "kind": "adsr", "attack_ms": 500, "peak": 100, "sustain": 100}
+]
+```
+
+- **Effects**: `lowpass`, `highpass`, `simple_lowpass`, `simple_highpass`, `echo`, `gain`, `flange`, `distortion`, `limiter`, `parametric_eq`, `pitch_shifter`, `chorus`, `compressor`, `reverb`, `tremolo`, `three_eq`, `multiband_eq`, `panner` and, on buses of events, `spatializer`. `export-project` shows the names and values of their parameters; ranges are checked. `it_lowpass`, `it_echo`, `normalize`, `delay`, `convolution_reverb` and `channel_mix` can be edited where a bank has them. Plugin effects can be moved, shared, split, bypassed and removed, but their parameters are not known. FMOD plays `parametric_eq`, OpenFmod does not yet.
+- FMOD Studio puts a **preset** on many buses as one effect. A change applies to all of them; `split-effect` first gives one bus its own copy. An automated effect cannot be split.
+- **Properties** for `add-automation` and `add-modulator`: `volume` and `pitch` of tracks and instruments, `fade`, `start_offset` and `spawn_rate` of instruments, `level` of a send, every numeric parameter of an effect by its name, `amount`, `depth`, `rate` and `phase` of a modulator, `min_distance` and `max_distance` of an event (from FEV 137), `intensity` of a snapshot. With `"entry": <target>` the property is that of an entry of the snapshot. FMOD Studio's own curve mapping is written where it is known; a few parameters get one of ours, which plays the same.
+- **Modulators**: `adsr` (`initial`, `peak`, `sustain`, `final`, `attack_ms`, `hold_ms`, `decay_ms`, `release_ms`, `attack_shape`, `decay_shape`, `release_shape`), `random` (`amount`), `oscillator` (`waveform` sine, square, triangle, saw_up, saw_down, noise_step or noise_smooth, `rate` in Hz, `tempo_sync`, `depth`, `phase`, `direction`), `follower` (`sidechains` it listens to, `amount`, `min_db`, `max_db`, `attack_ms`, `release_ms`, `rms`) and, from FEV 143, `seek` on the `value` of a parameter (`ascending`, `descending`, `asymmetric`). Levels and amounts are decibels on a volume, else percent of the range of the property's curve. In the mixer only followers are allowed.
+- Buses of the mixer, VCAs and snapshots need the strings bank, since their paths change with them. What is still used cannot be removed, also when a bank given by `--with` uses it. An object that several banks contain, such as a snapshot, has to be changed in each of them alike.
 
 ### 10. `add-event`
 Adds an event that plays a sample of the bank, or a WAV that it first adds as a new sample (`--wav` instead of `--sample`; `--name`, `--quality` and `--sound-bank` as needed). `--like` clones an event first, with its mix, limits and distances, and replaces what is on its timeline.
@@ -213,6 +249,7 @@ Edits:
 | `OpenFmod/Bank/Patcher.hpp` | `Bank::PatchSounds`, `Bank::PatchBankSnd` | Replace and add FSB5 sub-banks in existing `.bank` files, with one or several `SND ` chunks |
 | `OpenFmod/Bank/Builder.hpp` | `Bank::WriteSimpleBank` | Build standalone playable FEV v134–v143 `.bank` files from scratch, in the shape that FMOD itself loads |
 | `OpenFmod/Bank/Document.hpp` | `Bank::Document` | A bank as an editable chunk tree that keeps every byte it is not asked to change |
-| `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, buses, parameters, automation, waves and paths, checked on saving |
+| `OpenFmod/Bank/DocumentEditor.hpp` | `Bank::DocumentEditor` | Typed edits of events, instruments, timelines, effects, buses, VCAs, snapshots, modulators, parameters, automation, waves and paths, checked on saving |
+| `OpenFmod/Bank/Effects.hpp` | `Bank::GetEffects`, `Bank::FindEffect` | Names, ranges and defaults of the parameters of FMOD's built-in effects |
 | `OpenFmod/Bank/DocumentJson.hpp` | `Bank::ExportProject`, `Bank::ApplyOperations` | The same as JSON |
 | `OpenFmod/Bank/Inspector.hpp` | `Bank::FormatGuid`, `Bank::ParseGuid`, `Bank::InspectBank` | Mixed-endian FMOD GUID conversion & structured JSON inspection |
