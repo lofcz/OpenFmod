@@ -32,6 +32,7 @@ Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk, bool narrow) {
     else if (chunk.Form == "GBUS") { result.Kind = BusKind::Group; header = "GBSB"; }
     else if (chunk.Form == "MBUS") { result.Kind = BusKind::Master; header = "MBSB"; }
     else if (chunk.Form == "RBUS") { result.Kind = BusKind::Return; header = "RBSB"; }
+    else if (chunk.Form == "PORT") { result.Kind = BusKind::Port; header = "PRTB"; }
     else throw FormatError("Unsupported bus container: " + chunk.Form);
     Binary::Reader identity(chunk.Require(header).Data(bytes));
     result.Id = Bank::ReadGuid(identity);
@@ -48,11 +49,11 @@ Bus ReadBus(std::string_view bytes, const Bank::Chunk& chunk, bool narrow) {
     readLayouts(reader, result.PreEffects);
     readLayouts(reader, result.PostEffects);
     result.ChannelIndex = static_cast<std::int32_t>(reader.Signed(4));
-    if (!narrow) result.ChannelOrder = static_cast<std::uint32_t>(reader.Unsigned(4));
+    if (!narrow) result.PortType = static_cast<std::uint32_t>(reader.Unsigned(4));
     reader.Finish();
     result.Properties = ReadProperties(bytes, chunk.Require("LIST", "PRPS"));
     if (result.MaximumInstances < 1 || result.StealingMode < 0 || result.StealingMode > 4
-        || result.ChannelOrder > 8) throw FormatError("Invalid bus settings");
+        || result.PortType > 8) throw FormatError("Invalid bus settings");
     return result;
 }
 }

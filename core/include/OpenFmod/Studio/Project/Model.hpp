@@ -21,6 +21,12 @@ struct PropertyModel {
     TDefinition Definition;
     std::map<std::uint32_t, Property> Properties;
 };
+// A sound in a file beside the bank. Nothing loads it yet.
+struct LooseWave {
+    std::string Path;
+    std::uint32_t Mode{};
+    std::uint32_t Fingerprint{};
+};
 struct Project {
     /// Keeps the bank's bytes, which the samples point into.
     std::shared_ptr<const void> Storage;
@@ -45,6 +51,7 @@ struct Project {
     std::map<Bank::Guid, Curve> Curves;
     std::map<Bank::Guid, Mapping> Mappings;
     std::map<Bank::Guid, PropertyModel<Modulation>> Modulators;
+    std::map<Bank::Guid, LooseWave> LooseWaves;
 };
 Project ReadProject(std::string bytes);
 /// The same for bytes that somebody else holds, such as a mapped file. They stay as they are while `storage` lives.

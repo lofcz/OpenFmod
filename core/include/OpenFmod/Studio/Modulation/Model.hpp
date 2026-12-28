@@ -30,13 +30,21 @@ struct Oscillator {
     float Rate{}, Depth{}, Phase{}, Direction{};
     std::uint32_t Seed{};
 };
+// From FEV 143 on this holds the seek speeds of a parameter. Loading a project
+// moves them back into the parameter.
+struct SeekModulation {
+    bool Asymmetric{};
+    float AscendingSpeed{};
+    float DescendingSpeed{};
+};
 struct Modulation {
     Bank::Guid Id{};
     Bank::Guid Owner{};
     std::uint32_t PropertyId{};
     std::uint32_t ValueMode{};
-    std::variant<Envelope, RandomModulation, EnvelopeFollower, Oscillator> Parameters;
+    std::variant<Envelope, RandomModulation, EnvelopeFollower, Oscillator, SeekModulation> Parameters;
 };
-Modulation ReadModulation(std::string_view bytes);
+// `clock`: the header names a clock source, as from FEV 144 on.
+Modulation ReadModulation(std::string_view bytes, bool clock = false);
 }
 #endif

@@ -15,7 +15,7 @@ std::string chunk(std::string_view id, std::string_view payload) {
 }
 std::string EmptyBank(std::uint32_t version, const Guid& id, std::string_view strings, std::string_view sounds) {
     const Studio::Format format{version};
-    if (!format.IsSupported()) throw FormatError("Unsupported project format version: " + std::to_string(version));
+    if (!format.IsWritable()) throw FormatError("Unsupported project format version: " + std::to_string(version));
     std::string versions, info;
     Append(versions, version, 4);
     Append(versions, format.Compatible(), 4);

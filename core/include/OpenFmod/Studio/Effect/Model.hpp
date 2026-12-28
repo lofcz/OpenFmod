@@ -6,6 +6,9 @@ namespace OpenFmod::Studio {
 using EffectParameter = std::variant<float, std::int32_t, bool, std::string>;
 struct Effect {
     Bank::Guid Id{};
+    // Identifies an effect that is not one of FMOD's own. Nothing here can run
+    // it, so it lets sound through unchanged.
+    std::string Plugin;
     std::uint32_t Type{};
     bool LegacyBypass{};
     bool ParameterFlag{};
@@ -19,7 +22,8 @@ struct Send {
     bool Bypassed{};
     std::map<std::uint32_t, Property> Properties;
 };
-Send ReadSend(std::string_view bytes, const Bank::Chunk& chunk);
+// `levels`: as from FEV 146 on, see Format::HasEffectLevels.
+Send ReadSend(std::string_view bytes, const Bank::Chunk& chunk, bool levels = false);
 struct Sidechain {
     Bank::Guid Id{};
     bool LegacyFlag{};
@@ -28,7 +32,7 @@ struct Sidechain {
     float GainDecibels{};
     std::map<std::uint32_t, Property> Properties;
 };
-Sidechain ReadSidechain(std::string_view bytes, const Bank::Chunk& chunk);
-Effect ReadEffect(std::string_view bytes, const Bank::Chunk& chunk);
+Sidechain ReadSidechain(std::string_view bytes, const Bank::Chunk& chunk, bool levels = false);
+Effect ReadEffect(std::string_view bytes, const Bank::Chunk& chunk, bool levels = false);
 }
 #endif

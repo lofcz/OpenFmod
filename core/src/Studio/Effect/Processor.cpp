@@ -25,6 +25,7 @@ float computePannerGain(const Audio::PannerSettings& settings) {
 }
 }
 EffectProcessor::Unit EffectProcessor::create(const Effect& effect, std::uint32_t sampleRate) {
+    if (!effect.Plugin.empty()) return PassThrough{};
     switch (effect.Type) {
         case 18: return Audio::Compressor(sampleRate, CompressorConfiguration(effect.Parameters));
         case 19: return Audio::Reverb(sampleRate, ReverbConfiguration(effect.Parameters));
@@ -40,6 +41,7 @@ EffectProcessor::Unit EffectProcessor::create(const Effect& effect, std::uint32_
 }
 EffectProcessor::EffectProcessor(const Effect& effect, std::uint32_t sampleRate)
     : parameters(effect.Parameters), unit(create(effect, sampleRate)), bypassed(effect.LegacyBypass) {
+    if (!effect.Plugin.empty()) return;
     if (effect.Type == 18) sidechainEnabled = CompressorSidechainEnabled(parameters);
     else if (effect.Type == 27) pannerGain = computePannerGain(PannerConfiguration(parameters));
 }
@@ -102,6 +104,7 @@ void EffectProcessor::setParameter(std::size_t index, EffectParameter value, std
         }
         else if constexpr (std::is_same_v<TProcessor, Audio::ThreeBandEq>) processor.Configure(ThreeBandConfiguration(updated));
         else if constexpr (std::is_same_v<TProcessor, StandardEffect>) processor.Configure(updated, rampFrames);
+        else if constexpr (std::is_same_v<TProcessor, PassThrough>) return;
         else processor.Configure(index / 4, EqualizerConfiguration(updated, index / 4), rampFrames);
     };
     // Swap only the edited slot into this processor's private state.

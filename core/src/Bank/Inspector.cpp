@@ -58,6 +58,7 @@ const char* busKindName(Studio::BusKind kind) {
     case Studio::BusKind::Group: return "group";
     case Studio::BusKind::Master: return "master";
     case Studio::BusKind::Return: return "return";
+    case Studio::BusKind::Port: return "port";
     }
     return "unknown";
 }

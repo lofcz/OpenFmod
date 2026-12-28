@@ -1,6 +1,7 @@
 #include "OpenFmod/Studio/Project/Model.hpp"
 #include "OpenFmod/Studio/Project/Format.hpp"
 #include "OpenFmod/Studio/Effect/Configuration.hpp"
+#include <algorithm>
 #include <cmath>
 #include <set>
 namespace OpenFmod::Studio {
@@ -61,7 +62,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
     std::set<std::string> encountered;
     const std::set<std::string> collections{"IBSS", "GBSS", "MBSS", "RBSS", "EVTS", "TLNS", "MODS", "MUIS", "WAIS",
         "SLNS", "EVIS", "PRIS", "CMDS", "BEFX", "SCFX", "SNAS", "VCAS", "PRMS", "PMLS", "CTRS", "CRVS", "MPGS",
-        "WAVS", "PRTS", "PEFX", "SEFX", "SPIS", "EFIS", "LWVS"};
+        "WAVS", "PRTS", "PEFX", "SEFX", "SPIS", "EFIS", "LWVS", "SSFX"};
     for (const auto& collection : project.Children) {
         if (collection.Id != "LIST") continue;
         if (!collections.count(collection.Form) || !encountered.insert(collection.Form).second) {
@@ -82,7 +83,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 insert(objects, id, std::move(value));
                 if (!result.EncodedObjects.emplace(ResourceKey{typeid(value), id}, child.Data(data)).second) throw FormatError("Conflicting project object identity");
             };
-            if (form == "IBSS" || form == "GBSS" || form == "MBSS" || form == "RBSS") {
+            if (form == "IBSS" || form == "GBSS" || form == "MBSS" || form == "RBSS" || form == "PRTS") {
                 auto value = ReadBus(data, child, !format.HasPorts());
                 store(result.Buses, value.Id, std::move(value));
             } else if (form == "EVTS") {
@@ -91,7 +92,9 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 });
                 store(result.Events, value.Definition.Id, std::move(value));
             } else if (form == "MODS") {
-                auto value = readPropertyModel(data, child, "MODU", "MODB", ReadModulation);
+                auto value = readPropertyModel(data, child, "MODU", "MODB", [&](std::string_view body) {
+                    return ReadModulation(body, format.HasModulationClock());
+                });
                 store(result.Modulators, value.Definition.Id, std::move(value));
             } else if (form == "TLNS") {
                 auto value = readTimeline(data, child);
@@ -99,8 +102,9 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
             } else if (form == "SPIS" || form == "MUIS" || form == "WAIS" || form == "SLNS" || form == "EVIS" || form == "PRIS" || form == "CMDS") {
                 auto value = ReadInstrument(data, child);
                 store(result.Instruments, value.Definition.Id, std::move(value));
-            } else if (form == "BEFX") {
-                auto value = ReadEffect(data, child);
+            } else if (form == "BEFX" || form == "PEFX") {
+                auto value = ReadEffect(data, child, format.HasEffectLevels());
+                if (value.Plugin.empty() != (form == "BEFX")) throw FormatError("Effect in the wrong collection");
                 if (!format.HasEventDistances() && value.Type == 27) {
                     if (value.Parameters.size() != 22) throw FormatError("Invalid legacy panner");
                     // Older versions store attenuation on the panner itself. Supply
@@ -110,7 +114,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 }
                 store(result.Effects, value.Id, std::move(value));
             } else if (form == "SEFX") {
-                auto value = ReadSend(data, child);
+                auto value = ReadSend(data, child, format.HasEffectLevels());
                 store(result.Sends, value.Id, std::move(value));
             } else if (form == "SCFX") {
                 Sidechain value;
@@ -122,7 +126,7 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                     value.Effects = Bank::ReadGuids(reader);
                     value.Followers = Bank::ReadGuids(reader);
                     reader.Finish();
-                } else value = ReadSidechain(data, child);
+                } else value = ReadSidechain(data, child, format.HasEffectLevels());
                 store(result.Sidechains, value.Id, std::move(value));
             } else if (form == "SNAS") {
                 auto value = ReadSnapshot(data, child);
@@ -150,8 +154,34 @@ Project ReadProject(std::shared_ptr<const void> storage, std::string_view data) 
                 auto value = ReadMapping(child.Data(data));
                 const auto id = value.GetId();
                 store(result.Mappings, id, std::move(value));
+            } else if (form == "LWVS") {
+                if (child.Id != "LWAV") throw FormatError("Invalid loose wave");
+                Binary::Reader reader(child.Data(data));
+                const auto id = Bank::ReadGuid(reader);
+                Binary::Reader fields(reader.Read(static_cast<std::size_t>(reader.Unsigned(2))));
+                reader.Finish();
+                LooseWave value;
+                value.Path = std::string(fields.Read(fields.Compact()));
+                value.Mode = static_cast<std::uint32_t>(fields.Unsigned(4));
+                value.Fingerprint = static_cast<std::uint32_t>(fields.Unsigned(4));
+                fields.Finish();
+                insert(result.LooseWaves, id, std::move(value));
             } else throw FormatError("Unsupported nonempty project collection: " + form);
         });
+    }
+    for (const auto& [id, model] : result.Modulators) {
+        const auto* seek = std::get_if<SeekModulation>(&model.Definition.Parameters);
+        if (!seek) continue;
+        const auto owner = result.Parameters.find(model.Definition.Owner);
+        if (owner == result.Parameters.end() || model.Definition.PropertyId != 2) throw FormatError("Seek modulation without its parameter");
+        auto& parameter = owner->second;
+        parameter.SeekSpeed = seek->AscendingSpeed;
+        parameter.DescendingSeekSpeed = seek->DescendingSpeed;
+        parameter.Flags = seek->Asymmetric ? parameter.Flags | 4u : parameter.Flags & ~4u;
+        for (auto& [number, property] : parameter.Properties) {
+            property.Modulators.erase(std::remove(property.Modulators.begin(), property.Modulators.end(), id), property.Modulators.end());
+            static_cast<void>(number);
+        }
     }
     if (!format.HasEventDistances()) {
         for (auto& [id, model] : result.Events) {

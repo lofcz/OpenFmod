@@ -39,7 +39,7 @@ EnvelopeFollower readFollower(Binary::Reader& reader) {
     return result;
 }
 }
-Modulation ReadModulation(std::string_view bytes) {
+Modulation ReadModulation(std::string_view bytes, bool clock) {
     Binary::Reader reader(bytes);
     Binary::Reader header(reader.Read(static_cast<std::size_t>(reader.Unsigned(2))));
     Modulation result;
@@ -49,6 +49,7 @@ Modulation ReadModulation(std::string_view bytes) {
     const auto type = header.Unsigned(4);
     result.ValueMode = static_cast<std::uint32_t>(header.Unsigned(4));
     if (result.ValueMode > 2) throw FormatError("Invalid modulation value mode");
+    if (clock && header.Unsigned(4)) throw FormatError("Unsupported modulation clock source");
     header.Finish();
     switch (type) {
         case 0: result.Parameters = readEnvelope(reader); break;
@@ -65,6 +66,16 @@ Modulation ReadModulation(std::string_view bytes) {
             if (value.Waveform > 6 || value.Sync > 1 || value.Rate < 0 ||
                 value.Depth < 0 || std::abs(value.Direction) > 100 || std::abs(value.Phase) > 180)
                 throw FormatError("Invalid oscillator modulation");
+            result.Parameters = value;
+            break;
+        }
+        case 4: {
+            SeekModulation value;
+            const auto flags = reader.Unsigned(4);
+            if (flags > 1) throw FormatError("Invalid seek modulation flags");
+            value.Asymmetric = flags != 0;
+            value.AscendingSpeed = readDuration(reader);
+            value.DescendingSpeed = readDuration(reader);
             result.Parameters = value;
             break;
         }
