@@ -21,10 +21,10 @@ private:
     Kind kind;
     std::uint32_t rate;
     std::array<float, 8> values{}, envelope{};
-    Audio::Biquad filter;
+    Audio::Biquad filter, second;
     std::vector<float> line;
     std::size_t position{}, stride{};
-    float delay{}, dry{}, wet{}, frequency{}, depth{}, release{}, ceiling{};
+    float delay{}, dry{}, wet{}, frequency{}, depth{}, sweep{}, release{}, ceiling{};
     double phase{};
 };
 }
