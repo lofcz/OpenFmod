@@ -66,8 +66,11 @@ Builds a standalone, self-contained FEV v143 `.bank` (`FMT `, `BNKI`, `SNDH`, `S
 
 ```bash
 openfmod-bank pack-bank <manifest.json> <output.bank> \
-  [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}]
+  [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}] \
+  [--master-bus-guid {guid}] [--no-master-bus-path]
 ```
+
+Every generated bank has a master bus of its own at `bus:/`, so two of them conflict when loaded together. Give the second one the `master_bus_guid` that the first printed (`--master-bus-guid`, or `"master_bus_guid"` in the manifest) to share the bus, or leave its path out (`--no-master-bus-path`, or `"include_master_bus_path": false`) to keep a separate one.
 
 Manifest JSON schema:
 ```json

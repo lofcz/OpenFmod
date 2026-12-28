@@ -545,7 +545,7 @@ void printUsage() {
         << "  openfmod-bank unpack <input.bank|input.fsb> <output_dir> [--rate 48000 | --native-rate] [--bank <idx>] [--limit <n>]\n"
         << "  openfmod-bank pack-fsb5 <output.fsb> [--format pcm16|float|vorbis] [--quality 30] <input1.wav> [input2.wav ...]\n"
         << "  openfmod-bank pack-strings <input.json> <output.strings.bank> [--version 140] [--bank-guid {guid}]\n"
-        << "  openfmod-bank pack-bank <manifest.json> <output.bank> [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}]\n"
+        << "  openfmod-bank pack-bank <manifest.json> <output.bank> [--format vorbis|pcm16|float] [--quality 30] [--version 143] [--bank-guid {guid}] [--master-bus-guid {guid}] [--no-master-bus-path]\n"
         << "  openfmod-bank patch-bank <input.bank> <bank_index> <replacement.fsb> <output.bank>\n"
         << "  openfmod-bank export-project <input.bank> [--strings <input.strings.bank>]\n"
         << "  openfmod-bank edit-bank <input.bank> <operations.json> <output.bank> [--strings <input.strings.bank>] [--strings-out <output.strings.bank>] [--with <other.bank> ...]\n"
@@ -1162,6 +1162,8 @@ int cmdPackBank(int argc, char** argv) {
     std::optional<int> cliQuality;
     std::optional<std::uint32_t> cliVersion;
     std::optional<OpenFmod::Bank::Guid> cliBankGuid;
+    std::optional<OpenFmod::Bank::Guid> cliMasterBusGuid;
+    bool cliNoMasterBusPath = false;
 
     for (int i = 4; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -1173,6 +1175,10 @@ int cmdPackBank(int argc, char** argv) {
             cliVersion = parseStrictUnsigned<std::uint32_t>(requireOptionValue(argc, argv, i, arg), "--version");
         } else if (arg == "--bank-guid") {
             cliBankGuid = OpenFmod::Bank::ParseGuid(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--master-bus-guid") {
+            cliMasterBusGuid = OpenFmod::Bank::ParseGuid(requireOptionValue(argc, argv, i, arg));
+        } else if (arg == "--no-master-bus-path") {
+            cliNoMasterBusPath = true;
         } else {
             throw std::runtime_error("Unknown pack-bank option: " + std::string(arg));
         }
@@ -1210,12 +1216,24 @@ int cmdPackBank(int argc, char** argv) {
                 throw OpenFmod::FormatError("Manifest field 'bank_guid' must be a string");
             }
             options.BankId = OpenFmod::Bank::ParseGuid(v.Str);
+        } else if (k == "master_bus_guid") {
+            if (v.Type != JsonParser::Value::Kind::String) {
+                throw OpenFmod::FormatError("Manifest field 'master_bus_guid' must be a string");
+            }
+            options.MasterBusId = OpenFmod::Bank::ParseGuid(v.Str);
+        } else if (k == "include_master_bus_path") {
+            if (v.Type != JsonParser::Value::Kind::Bool) {
+                throw OpenFmod::FormatError("Manifest field 'include_master_bus_path' must be a boolean");
+            }
+            options.IncludeMasterBusPath = v.BoolVal;
         }
     }
     if (cliFormat) options.Codec = parseCodecArg(*cliFormat);
     if (cliQuality) options.VorbisQuality = *cliQuality;
     if (cliVersion) options.Version = *cliVersion;
     if (cliBankGuid) options.BankId = *cliBankGuid;
+    if (cliMasterBusGuid) options.MasterBusId = cliMasterBusGuid;
+    if (cliNoMasterBusPath) options.IncludeMasterBusPath = false;
 
     if (!eventsVal || eventsVal->Type != JsonParser::Value::Kind::Array || eventsVal->Arr.empty()) {
         throw OpenFmod::FormatError("pack-bank manifest requires non-empty 'events' array");
@@ -1289,11 +1307,17 @@ int cmdPackBank(int argc, char** argv) {
         inst->Stop(true);
     }
 
+    // A second bank takes this identity to load beside the first.
+    std::optional<OpenFmod::Bank::Guid> masterBus = options.MasterBusId;
+    if (!masterBus && options.IncludeMasterBusPath) masterBus = system.FindId("bus:/");
+
     writeFile(outputBankPath, bankBytes);
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << "{\"output\":" << jsonEscape(pathToUtf8(outputBankPath))
-        << ",\"bank_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(loadedId))
+        << ",\"bank_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(loadedId));
+    if (masterBus) out << ",\"master_bus_guid\":" << jsonEscape(OpenFmod::Bank::FormatGuid(*masterBus));
+    out
         << ",\"bytes\":" << bankBytes.size()
         << ",\"version\":" << options.Version
         << ",\"codec\":" << jsonEscape(OpenFmod::Sound::CodecName(static_cast<std::uint32_t>(options.Codec)))
