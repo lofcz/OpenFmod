@@ -43,7 +43,7 @@ std::string makeBank(std::uint32_t version) {
     Append(format, version, 4);
     Append(format, version - 2, 4);
     std::string info = text({5});
-    Append(info, 0, 12);
+    info.append(12, '\0');
     Append(info, 7, 4);
     std::string hashes;
     Append(hashes, 1, 2);
@@ -268,6 +268,55 @@ void checkLengths(std::uint32_t version) {
     require(peak(render(save(editor), "event:/Length", 24000), 0, 11000) == 0, "Removed instrument plays");
     require(project(save(editor)).Controllers.empty() && project(save(editor)).Curves.empty(), "Removed instrument leaves its fade");
     requireRejected("Timeline overflow accepted", [&] { editor.ResizeInstrument(event, second, 0xffffffff); });
+}
+void checkWaves(std::uint32_t version) {
+    auto editor = open(makeBanks(version));
+    const auto event = addEvent(editor, "event:/Wave", 0);
+    const auto wave = editor.RequireWave(0, 0);
+    const auto instrument = editor.GetInstruments(event).front();
+    editor.SetWave(wave, 0, 2);
+    editor.ResizeInstrument(event, instrument, editor.GetInstrumentLength(instrument));
+    require(length(render(save(editor), "event:/Wave", 48000)) == 24000, "Retargeted wave plays its former sound");
+    const auto flags = [&] { return project(save(editor)).Events.at(event).Definition; };
+    editor.SetWave(wave, 0, 2, Bank::LoadingMode::Streaming);
+    require(flags().SchedulingMode == 2 && ((flags().Flags & 0x200) != 0) == (version >= 140), "Event does not know that it streams");
+    editor.SetWave(wave, 0, 2, Bank::LoadingMode::Compressed);
+    require(flags().SchedulingMode == 0 && !(flags().Flags & 0x200), "Event still claims to stream");
+    requireRejected("Missing sample accepted", [&] { editor.SetWave(wave, 1, 0); });
+}
+void checkTransitions(std::uint32_t version) {
+    auto editor = open(makeBanks(version));
+    const auto event = addEvent(editor, "event:/Jump", 0, true);
+    Bank::ParameterChanges spec;
+    spec.Name = "stay";
+    const auto parameter = editor.AddParameter(event, spec);
+    const auto transition = project(save(editor)).Timelines.begin()->second.Transitions.front().Id;
+    const auto loops = [&](float value) {
+        return peak(render(save(editor), "event:/Jump", 24000, [&](auto&, auto& instance) { instance.SetParameter(parameter, value); }), 12000, 24000) > 0.1f;
+    };
+    Bank::TransitionChanges changes;
+    changes.Trigger = Bank::TriggerCondition{{{parameter, 0, 0.5f}}, false};
+    editor.SetTransition(event, transition, changes);
+    require(loops(0) && !loops(1), "Transition does not follow its condition");
+    // The rest of the range, either as two parts or as what lies outside one.
+    changes.Trigger = Bank::TriggerCondition{{{parameter, 0, 0.25f}, {parameter, 0.75f, 1}}, true};
+    editor.SetTransition(event, transition, changes);
+    require(loops(0) && !loops(0.5f) && loops(1), "Transition does not follow either condition");
+    changes.Trigger = Bank::TriggerCondition{{{parameter, 0.25f, 1}, {parameter, 0, 0.75f, false}}, false};
+    editor.SetTransition(event, transition, changes);
+    require(!loops(0) && loops(0.5f) && !loops(0.75f), "Transition does not follow both conditions");
+    changes.Trigger = Bank::TriggerCondition{{{parameter, 0, 0.5f, true, true}}, false};
+    editor.SetTransition(event, transition, changes);
+    require(!loops(0) && loops(1), "Transition does not follow its inverted condition");
+    changes = {};
+    changes.Trigger = Bank::TriggerCondition{};
+    changes.Probability = 0.0f;
+    editor.SetTransition(event, transition, changes);
+    require(!loops(1), "Transition ignores its probability");
+    require(!(project(save(editor)).Events.at(event).Definition.Flags & 0x800), "Event that may loop calls itself a one-shot");
+    editor.RemoveTransition(event, transition);
+    require(!loops(1), "Removed transition is taken");
+    require(version < 140 || project(save(editor)).Events.at(event).Definition.Flags & 0x800, "Event that ends is no one-shot");
 }
 void checkInstruments(std::uint32_t version) {
     auto editor = open(makeBanks(version));
@@ -531,6 +580,8 @@ void CheckBankDocument() {
             checkRoundTrip(version);
             checkEvents(version);
             checkLengths(version);
+            checkWaves(version);
+            checkTransitions(version);
             checkInstruments(version);
             checkParameters(version);
             checkMix(version);
