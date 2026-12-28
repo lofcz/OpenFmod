@@ -67,7 +67,7 @@ Bank ReadBank(std::string_view bytes) {
     const auto names = reader.Read(static_cast<std::size_t>(nameSize));
     const auto data = reader.Read(static_cast<std::size_t>(dataSize));
     reader.Finish();
-    constexpr std::array<std::uint32_t, 11> rates{4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000};
+    constexpr std::array<std::uint32_t, 11> rates{4000, 8000, 11000, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000};
     constexpr std::array<std::uint32_t, 4> channels{1, 2, 6, 8};
     std::vector<std::size_t> offsets;
     result.Samples.reserve(static_cast<std::size_t>(count));

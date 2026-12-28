@@ -49,7 +49,7 @@ void CheckSound() {
         TestData::Append(lowRate, 0, 4);
         lowRate.append(4, '\0');
         const auto parsed = OpenFmod::Sound::ReadBank(lowRate);
-        if (parsed.Samples.size() != 1 || parsed.Samples.front().Rate != 11025) {
+        if (parsed.Samples.size() != 1 || parsed.Samples.front().Rate != 12000) {
             throw std::runtime_error("Wrong FSB5 sample rate for index 3");
         }
     }

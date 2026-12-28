@@ -11,7 +11,7 @@
 namespace OpenFmod::Sound {
 namespace {
 constexpr std::array<std::uint32_t, 11> kRateTable{
-    4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000
+    4000, 8000, 11000, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000
 };
 constexpr std::array<std::uint32_t, 4> kChannelTable{1, 2, 6, 8};
 
@@ -88,7 +88,8 @@ std::string writeFsb5(CodecId codec, const std::vector<EncodedSample>& samples) 
         std::uint64_t rateIndex = 0;
         bool needRateMeta = true;
         for (std::size_t i = 0; i < kRateTable.size(); ++i) {
-            if (kRateTable[i] == sample.Rate) {
+            // Readers disagree about the 12000 Hz code, so store that rate in full.
+            if (kRateTable[i] == sample.Rate && sample.Rate != 12000) {
                 rateIndex = i;
                 needRateMeta = false;
                 break;
